@@ -6,10 +6,9 @@ struct InputTarget: @unchecked Sendable {
     enum Action {
         case copy(String)
         case copyFocused(InputTarget)
-        case chooseCopyOrPaste(InputTarget)
+        case unknownSelection
         case paste(InputTarget)
         case capture
-        case unknownSelection
         case unavailable
     }
     private enum Selection {
@@ -62,20 +61,21 @@ struct InputTarget: @unchecked Sendable {
         let enabled = await perform(until: deadline) { enableWebAccessibility(for: foregroundPID) }
         if enabled { try? await Task.sleep(for: .milliseconds(100)) }
         for attempt in 0..<4 {
-            guard canResolve(for: foregroundPID, until: deadline) else { return .unavailable }
+            guard stillTargets(foregroundPID) else { return .unavailable }
+            guard ProcessInfo.processInfo.systemUptime < deadline else { break }
             let result = await perform(until: deadline) {
                 action(at: point, pid: foregroundPID, allowed: actions, finalAttempt: attempt == 3)
             }
-            guard canResolve(for: foregroundPID, until: deadline) else { return .unavailable }
+            guard stillTargets(foregroundPID) else { return .unavailable }
+            guard ProcessInfo.processInfo.systemUptime < deadline else { break }
             if let result { return result }
             if attempt < 3 { try? await Task.sleep(for: .milliseconds(60)) }
         }
         return .unavailable
     }
 
-    @MainActor private static func canResolve(for pid: pid_t, until deadline: TimeInterval) -> Bool {
-        !Task.isCancelled && ProcessInfo.processInfo.systemUptime < deadline
-            && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+    @MainActor private static func stillTargets(_ pid: pid_t) -> Bool {
+        !Task.isCancelled && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
     }
 
     private static func action(at point: CGPoint, pid: pid_t, allowed: Set<ShortcutAction>,
@@ -97,7 +97,7 @@ struct InputTarget: @unchecked Sendable {
         if let input = input(at: point, hit: hit, pid: pid) {
             if input.isEmbeddedTerminal, canCopy {
                 // The helper textarea's selection does not describe the terminal's selection.
-                return canPaste ? .chooseCopyOrPaste(input) : .copyFocused(input)
+                return .copyFocused(input)
             }
             if canCopy && canPaste {
                 // Hit-testing may return a containing group or a web child. Read
@@ -108,8 +108,8 @@ struct InputTarget: @unchecked Sendable {
             }
             return canPaste ? .paste(input) : .unavailable
         }
-        if finalAttempt, allowed.contains(.capture), canConfirmBackground(hit, at: point, pid: pid) {
-            return .capture
+        if canConfirmBackground(hit, at: point, pid: pid) {
+            return allowed.contains(.capture) ? .capture : .unavailable
         }
         return nil
     }
@@ -159,9 +159,10 @@ struct InputTarget: @unchecked Sendable {
             let editable = attribute(current, kAXIsEditableAttribute) as? Bool
             if editable == true || webEditableHost(of: current) != nil { return false }
             if ["AXGroup", "AXWebArea", "AXScrollArea"].contains(role) {
-                // Missing editability on these roles means unknown, not false.
-                guard editable == false else { return false }
-                confirmedLeaf = true
+                // Unclassified wrappers are common on web pages. They may
+                // enclose a known leaf, but are not evidence on their own.
+                if editable == false { confirmedLeaf = true }
+                guard confirmedLeaf else { return false }
             } else if ["AXButton", "AXImage", "AXStaticText", "AXLink", "AXToolbar", "AXMenuBar", "AXMenuItem"].contains(role) {
                 confirmedLeaf = true
             } else { return false }
@@ -212,18 +213,38 @@ struct InputTarget: @unchecked Sendable {
         let text = attribute(element, kAXSelectedTextAttribute) as? String
         if let text, !text.isEmpty { return .text(text) }
 
-        var value: CFTypeRef?
-        guard prepare(element) else { return .unknown }
-        let status = AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &value)
-        if status == .attributeUnsupported || status == .noValue {
-            return text == "" ? .empty : .unknown
+        let (rangeStatus, value) = readAttribute(element, kAXSelectedTextRangeAttribute)
+        if let value, let range = textRange(value) {
+            return range.length == 0 ? .empty : selection(for: value, in: element)
         }
-        guard status == .success, let value, CFGetTypeID(value) == AXValueGetTypeID() else { return .unknown }
+
+        let (rangesStatus, values) = readAttribute(element, kAXSelectedTextRangesAttribute)
+        if let ranges = values as? [CFTypeRef] {
+            var hasInvalidRange = false
+            for value in ranges {
+                guard let range = textRange(value) else { hasInvalidRange = true; continue }
+                // Native Copy preserves all disjoint selections and their formats.
+                if range.length > 0 { return .unreadableRange(element) }
+            }
+            return hasInvalidRange ? .unknown : .empty
+        }
+
+        let missing: [AXError] = [.attributeUnsupported, .noValue]
+        if text == "", missing.contains(rangeStatus), missing.contains(rangesStatus) {
+            return .empty
+        }
+        return .unknown
+    }
+
+    private static func textRange(_ value: CFTypeRef) -> CFRange? {
+        guard CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
         var range = CFRange()
         guard AXValueGetValue(unsafeBitCast(value, to: AXValue.self), .cfRange, &range),
-              range.location >= 0, range.location != NSNotFound, range.length >= 0 else { return .unknown }
-        if range.length == 0 { return .empty }
+              range.location >= 0, range.location != NSNotFound, range.length >= 0 else { return nil }
+        return range
+    }
 
+    private static func selection(for value: CFTypeRef, in element: AXUIElement) -> Selection {
         var selected: CFTypeRef?
         if prepare(element), AXUIElementCopyParameterizedAttributeValue(element,
             kAXStringForRangeParameterizedAttribute as CFString, value, &selected) == .success,
@@ -392,24 +413,26 @@ struct InputTarget: @unchecked Sendable {
         return unsafeBitCast(value, to: AXUIElement.self)
     }
 
-    func focusForPaste() async -> Bool {
-        if await isFocused() { return !Task.isCancelled }
+    func focusForEditing() async -> Bool {
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.5
+        if await isFocused(until: min(deadline, ProcessInfo.processInfo.systemUptime + 0.2)) { return !Task.isCancelled }
         guard !Task.isCancelled else { return false }
-        await Self.perform(until: ProcessInfo.processInfo.systemUptime + 0.25) {
+        let requested = await Self.perform(until: deadline) {
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-                  Self.prepare(element) else { return }
-            _ = AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                  Self.prepare(element) else { return false }
+            return AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
         }
-        for _ in 0..<10 {
+        if !requested { return await isFocused(until: deadline) && !Task.isCancelled }
+        while ProcessInfo.processInfo.systemUptime < deadline {
             guard !Task.isCancelled, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
-            if await isFocused() { return !Task.isCancelled }
+            if await isFocused(until: deadline) { return !Task.isCancelled }
             try? await Task.sleep(for: .milliseconds(50))
         }
         return false
     }
 
-    func isFocused() async -> Bool {
-        await Self.perform(until: ProcessInfo.processInfo.systemUptime + 0.2) { focusedOnWorker() }
+    func isFocused(until deadline: TimeInterval = ProcessInfo.processInfo.systemUptime + 0.2) async -> Bool {
+        await Self.perform(until: deadline) { focusedOnWorker() }
     }
 
     private func focusedOnWorker() -> Bool {
@@ -430,8 +453,13 @@ struct InputTarget: @unchecked Sendable {
     }
 
     private static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+        readAttribute(element, name).1
+    }
+
+    private static func readAttribute(_ element: AXUIElement, _ name: String) -> (AXError, CFTypeRef?) {
+        guard prepare(element) else { return (.cannotComplete, nil) }
         var value: CFTypeRef?
-        guard prepare(element), AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
-        return value
+        let status = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+        return (status, status == .success ? value : nil)
     }
 }

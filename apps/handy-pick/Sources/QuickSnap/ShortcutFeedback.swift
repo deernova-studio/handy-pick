@@ -1,8 +1,10 @@
 import AppKit
 
-/// A light, compact confirmation beside the pointer; never takes focus or intercepts clicks.
-@MainActor final class CopyFeedback {
+/// Feedback beside the pointer without taking focus or intercepting clicks.
+@MainActor final class ShortcutFeedback {
     private let panel: NSPanel
+    private let symbol = NSImageView(frame: NSRect(x: 12, y: 9, width: 14, height: 14))
+    private let label = NSTextField(labelWithString: "已复制")
     private var dismissal: DispatchWorkItem?
 
     init() {
@@ -18,12 +20,8 @@ import AppKit
         panel.animationBehavior = .none
 
         let background = PaperlightGlass(frame: NSRect(x: 0, y: 0, width: 96, height: 32), radius: 16)
-        let symbol = NSImageView(frame: NSRect(x: 12, y: 9, width: 14, height: 14))
-        symbol.image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 14, weight: .medium))
-        symbol.contentTintColor = Paperlight.success
+        background.autoresizingMask = [.width, .height]
         background.content.addSubview(symbol)
-        let label = NSTextField(labelWithString: "已复制")
         label.font = Paperlight.label
         label.textColor = Paperlight.ink
         label.alignment = .left
@@ -32,11 +30,26 @@ import AppKit
         panel.contentView = background
     }
 
-    func show() {
+    func showCopied() {
+        show("已复制", icon: "checkmark.circle.fill", tint: Paperlight.success, duration: 0.9)
+    }
+
+    func showHint(_ message: String) {
+        show(message, icon: "info.circle", tint: Paperlight.secondary, duration: 2)
+    }
+
+    private func show(_ message: String, icon: String, tint: NSColor, duration: TimeInterval) {
         dismissal?.cancel()
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
         guard let bounds = screen?.visibleFrame else { return }
+        symbol.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 14, weight: .medium))
+        symbol.contentTintColor = tint
+        label.stringValue = message
+        label.sizeToFit()
+        label.frame.origin = NSPoint(x: 34, y: 9)
+        panel.setContentSize(NSSize(width: max(96, label.frame.maxX + 12), height: 32))
         let size = panel.frame.size
         // Offset from the pointer so the confirmation does not cover the selected text.
         let x = min(max(mouse.x + 16, bounds.minX + 6), bounds.maxX - size.width - 6)
@@ -45,7 +58,7 @@ import AppKit
         panel.orderFrontRegardless()
         let work = DispatchWorkItem { [weak self] in self?.panel.orderOut(nil) }
         dismissal = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
     }
 
     func hide() {

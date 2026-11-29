@@ -15,7 +15,7 @@ import OSLog
     private var sourceImage: CGImage?
     var onAnalysis: ((ImageAnalysis) -> Void)?
     private var work: Task<Void, Never>?
-    private let feedback = CopyFeedback()
+    private let feedback = ShortcutFeedback()
     private(set) var recognitionFinished = false
     private(set) var recognizedText = ""
     var onConfirm: (() -> Void)?
@@ -111,7 +111,7 @@ import OSLog
         let text = selected.isEmpty && allIfUnselected ? recognizedText : selected
         guard !text.isEmpty else { return false }
         pasteboard.clearContents(); pasteboard.setString(text, forType: .string)
-        if pasteboard === NSPasteboard.general { feedback.show() }
+        if pasteboard === NSPasteboard.general { feedback.showCopied() }
         return true
     }
     func overlayView(_ overlayView: ImageAnalysisOverlayView, shouldHandleKeyDownEvent event: NSEvent) -> Bool {
@@ -139,6 +139,6 @@ import OSLog
     @objc private func copySelected() { copyText(allIfUnselected: false) }
     @objc private func copyAll() {
         guard !recognizedText.isEmpty else { return }
-        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(recognizedText, forType: .string); feedback.show()
+        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(recognizedText, forType: .string); feedback.showCopied()
     }
 }

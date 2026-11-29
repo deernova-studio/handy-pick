@@ -4,15 +4,21 @@ import QuickSnapCore
 
 /// Only key codes and modifier flags are inspected; typed text is never read or logged.
 final class ShortcutTrigger {
-    enum Interruption {
-        case input
-        case applicationChange
+    enum Invocation {
+        case direct(ShortcutAction)
+        case shared(Set<ShortcutAction>, at: CGPoint)
     }
+    private struct MousePress {
+        let button: Int64
+        let point: CGPoint
+        let time: TimeInterval
+    }
+
     static let syntheticEventTag: Int64 = 0x51534E4150
     var bindings: [ShortcutAction: ShortcutBinding] = [:]
     var mode: ShortcutMode = .doublePress
-    var onAction: ((Set<ShortcutAction>, pid_t, CGPoint) -> Void)?
-    var onInteractionWhileSuspended: ((Interruption) -> Void)?
+    var onAction: ((Invocation, pid_t) -> Void)?
+    var onInteraction: (() -> Void)?
     var onRecorded: ((ShortcutBinding?) -> Void)?
     var onRecordingHint: ((String) -> Void)?
     var suspended = false {
@@ -29,7 +35,7 @@ final class ShortcutTrigger {
     private var frontmostPID: Int32 = 0
     private var recognizer = ShortcutRecognizer(interval: NSEvent.doubleClickInterval)
     private var gestureBinding: ShortcutBinding?
-    private var mouseOrigin: (button: Int64, point: CGPoint)?
+    private var mouseOrigin: MousePress?
     private var keyGate = KeyPressGate()
     private var heldModifiers: Set<UInt16> = []
     private var modifierCandidate: UInt16?
@@ -50,7 +56,8 @@ final class ShortcutTrigger {
             let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier ?? 0
             if pid != self.frontmostPID {
                 self.recognizer.cancel()
-                if self.suspended { self.onInteractionWhileSuspended?(.applicationChange) }
+                self.mouseOrigin = nil
+                self.onInteraction?()
             }
             self.frontmostPID = pid
         }
@@ -127,8 +134,11 @@ final class ShortcutTrigger {
         if [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown].contains(type) {
             modifierCandidate = nil
             if case .modifier = gestureBinding { recognizer.cancel() }
-            if suspended, type != .keyDown || keyGate.heldResult(code: code) == nil {
-                onInteractionWhileSuspended?(.input)
+            let pressedMouse = type == .otherMouseDown ? event.getIntegerValueField(.mouseEventButtonNumber) : nil
+            if case .mouse(let button) = gestureBinding, pressedMouse != button { recognizer.cancel() }
+            if let origin = mouseOrigin, pressedMouse != origin.button { mouseOrigin = nil }
+            if type != .keyDown || keyGate.heldResult(code: code) == nil {
+                onInteraction?()
             }
         }
         if recording {
@@ -171,14 +181,16 @@ final class ShortcutTrigger {
         switch pressedBinding {
         case .mouse(let selected):
             if type == .otherMouseDown {
-                mouseOrigin = (selected, event.location)
-                press(pressedBinding, actions: actions, at: event.location)
+                mouseOrigin = MousePress(button: selected, point: event.location,
+                                         time: TimeInterval(event.timestamp) / 1_000_000_000)
             } else if let origin = mouseOrigin, origin.button == selected {
-                if type == .otherMouseUp {
+                let distance = hypot(event.location.x - origin.point.x, event.location.y - origin.point.y)
+                if distance > 6 {
                     mouseOrigin = nil
-                } else if gestureBinding == pressedBinding,
-                          hypot(event.location.x - origin.point.x, event.location.y - origin.point.y) > 6 {
                     recognizer.cancel()
+                } else if type == .otherMouseUp {
+                    mouseOrigin = nil
+                    press(pressedBinding, actions: actions, at: event.location, time: origin.time)
                 }
             }
             return true
@@ -210,21 +222,28 @@ final class ShortcutTrigger {
         return nil
     }
 
-    private func press(_ pressedBinding: ShortcutBinding, actions: Set<ShortcutAction>, at point: CGPoint) {
+    private func press(_ pressedBinding: ShortcutBinding, actions: Set<ShortcutAction>, at point: CGPoint,
+                       time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         if gestureBinding != pressedBinding {
             recognizer.cancel()
             gestureBinding = pressedBinding
         }
-        guard let gesture = recognizer.press(mode: mode, at: ProcessInfo.processInfo.systemUptime, point: point, target: frontmostPID) else { return }
-        let pointer: CGPoint
-        if case .mouse = pressedBinding { pointer = gesture.point }
-        else { pointer = CGEvent(source: nil)?.location ?? gesture.point }
+        guard let gesture = recognizer.press(mode: mode, at: time, point: point, target: frontmostPID) else { return }
+        let invocation: Invocation
+        if actions.count == 1, let action = actions.first {
+            invocation = .direct(action)
+        } else {
+            let pointer: CGPoint
+            if case .mouse = pressedBinding { pointer = gesture.point }
+            else { pointer = CGEvent(source: nil)?.location ?? gesture.point }
+            invocation = .shared(actions, at: pointer)
+        }
         let token = generation
         DispatchQueue.main.async { [weak self] in
             guard let self, self.running, !self.recording, !self.suspended, self.generation == token else { return }
             guard self.mode.allowsActivation(for: pressedBinding,
                 focusAllowsShortcut: TypingFocus.allowsShortcut(for: gesture.target)) else { return }
-            self.onAction?(actions, gesture.target, pointer)
+            self.onAction?(invocation, gesture.target)
         }
     }
 

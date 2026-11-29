@@ -9,12 +9,11 @@ import OSLog
     private lazy var shortcutPanel = ShortcutPanel(editor: panel)
     private let trigger = ShortcutTrigger()
     private let capture = CaptureController()
-    private let copyFeedback = CopyFeedback()
+    private let shortcutFeedback = ShortcutFeedback()
     private let clipboard = ClipboardMonitor()
     private let historyPreview = HistoryPreview()
     private var recentImage: NSImage?
     private var routingTask: Task<Void, Never>?
-    private var editChoice: EditChoicePanel?
     private var captureTask: Task<Void, Never>?
     private var captureGeneration = 0
     private var permissionTimer: Timer?
@@ -82,7 +81,7 @@ import OSLog
         }
         panel.onSelect = { [weak self] id in
             guard let self else { return }
-            if self.clipboard.select(id) { self.shortcutPanel.dismiss(); self.copyFeedback.show() }
+            if self.clipboard.select(id) { self.shortcutPanel.dismiss(); self.shortcutFeedback.showCopied() }
         }
         panel.onRemove = { [weak self] id in self?.clipboard.remove(id) }
         panel.onClear = { [weak self] in self?.clipboard.clear() }
@@ -94,11 +93,8 @@ import OSLog
             self.startMonitoring()
         }
         panel.onPermission = { [weak self] in self?.requestPermission() }
-        trigger.onAction = { [weak self] actions, pid, point in self?.handleShortcut(actions, target: pid, at: point) }
-        trigger.onInteractionWhileSuspended = { [weak self] interruption in
-            guard let self, self.editChoice?.isVisible != true || interruption == .applicationChange else { return }
-            self.cancelRouting()
-        }
+        trigger.onAction = { [weak self] invocation, pid in self?.handleShortcut(invocation, target: pid) }
+        trigger.onInteraction = { [weak self] in self?.cancelRouting() }
         trigger.onRecorded = { [weak self] value in
             guard let self, let action = self.recordingAction else { return }
             let saved = value.map { self.shortcutSettings.save($0, for: action, mode: self.shortcutMode) }
@@ -144,6 +140,11 @@ import OSLog
                      needsPermission: !permissionsReady, mode: shortcutMode)
     }
     private func inform(_ text: String) { message = text; refresh() }
+    private func showShortcutHint(_ text: String, outcome: String) {
+        recordGestureOutcome(outcome)
+        inform(text)
+        shortcutFeedback.showHint(text)
+    }
 
     private func recordGestureOutcome(_ outcome: String) {
         gestureLog.notice("\(outcome, privacy: .public)")
@@ -153,7 +154,7 @@ import OSLog
     }
 
     private func updateSuspension() {
-        trigger.suspended = routingTask != nil || capture.active || captureTask != nil || historyPreview.window?.isKeyWindow == true
+        trigger.suspended = capture.active || captureTask != nil || historyPreview.window?.isKeyWindow == true
     }
 
     private func reconcilePermissions() {
@@ -230,7 +231,7 @@ import OSLog
     private func beginCapture(delay: Duration = .zero) {
         guard !capture.active, captureTask == nil else { return }
         guard CGPreflightScreenCaptureAccess() else { requestScreenCapturePermission(); return }
-        copyFeedback.hide()
+        shortcutFeedback.hide()
         shortcutPanel.dismiss()
         captureGeneration &+= 1
         let generation = captureGeneration
@@ -263,23 +264,25 @@ import OSLog
         }
         updateSuspension()
     }
-    private func handleShortcut(_ actions: Set<ShortcutAction>, target pid: pid_t, at point: CGPoint) {
-        guard trigger.running, routingTask == nil, !capture.active, captureTask == nil, pid > 0,
+    private func handleShortcut(_ invocation: ShortcutTrigger.Invocation, target pid: pid_t) {
+        guard trigger.running, !capture.active, captureTask == nil, pid > 0,
               pid != ProcessInfo.processInfo.processIdentifier,
               NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
+        cancelRouting()
+        shortcutFeedback.hide()
         shortcutPanel.dismiss()
-        if actions.count == 1, let action = actions.first {
+        switch invocation {
+        case .direct(let action):
             performShortcut(action, target: pid)
-            return
+        case .shared(let actions, let point):
+            routeSharedShortcut(actions, target: pid, at: point)
         }
+    }
+
+    private func routeSharedShortcut(_ actions: Set<ShortcutAction>, target pid: pid_t, at point: CGPoint) {
         routingTask = Task { [weak self] in
             guard let self else { return }
-            defer {
-                if !Task.isCancelled {
-                    routingTask = nil
-                    updateSuspension()
-                }
-            }
+            defer { if !Task.isCancelled { routingTask = nil } }
             let action = await InputTarget.resolve(at: point, foregroundPID: pid, actions: actions)
             guard !Task.isCancelled, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
             switch action {
@@ -289,54 +292,38 @@ import OSLog
                     clipboard.poll()
                     recordGestureOutcome("selected-text-copied")
                     inform("已复制选中文字")
-                    copyFeedback.show()
+                    shortcutFeedback.showCopied()
                 } else { inform("复制失败，请重试") }
             case .copyFocused(let input):
                 if await input.isFocused(), !Task.isCancelled {
                     performShortcut(.copy, target: pid)
                 } else if !Task.isCancelled {
-                    inform("请先聚焦选区所在的控件再复制")
+                    showShortcutHint("点一下选区所在的控件，再试复制", outcome: "copy-focus-unconfirmed")
                 }
-            case .chooseCopyOrPaste(let input):
-                await chooseTerminalAction(in: input)
+            case .unknownSelection:
+                showShortcutHint("无法确认选区，可使用独立粘贴键", outcome: "shared-shortcut-selection-unknown")
             case .paste(let input):
-                guard !(NSPasteboard.general.types?.isEmpty ?? true) else { inform("剪贴板为空"); return }
-                if await input.focusForPaste(), !Task.isCancelled {
+                guard !(NSPasteboard.general.types?.isEmpty ?? true) else {
+                    showShortcutHint("剪贴板为空", outcome: "paste-clipboard-empty")
+                    return
+                }
+                if await input.focusForEditing(), !Task.isCancelled {
                     performShortcut(.paste, target: pid)
                 } else if !Task.isCancelled {
-                    inform("请先点入输入框再使用快捷键")
+                    showShortcutHint("点一下目标输入框，再试粘贴", outcome: "paste-focus-unconfirmed")
                 }
             case .capture:
                 performShortcut(.capture, target: pid)
-            case .unknownSelection:
-                recordGestureOutcome("shared-shortcut-selection-unknown")
-                inform("无法确认选区，请使用独立复制或粘贴键")
             case .unavailable:
-                recordGestureOutcome("shared-shortcut-unresolved")
-                inform("未找到匹配的动作")
+                showShortcutHint("这里没有可用的快捷键动作", outcome: "shared-shortcut-no-match")
             }
         }
-        updateSuspension()
     }
 
     private func cancelRouting() {
         guard let routingTask else { return }
         routingTask.cancel()
-        editChoice?.dismiss()
-        editChoice = nil
         self.routingTask = nil
-        updateSuspension()
-    }
-
-    private func chooseTerminalAction(in input: InputTarget) async {
-        guard await input.isFocused(), !Task.isCancelled else { return }
-        let panel = EditChoicePanel()
-        editChoice = panel
-        let choice = await panel.choose(at: NSEvent.mouseLocation)
-        if editChoice === panel { editChoice = nil }
-        guard let choice, !Task.isCancelled,
-              await input.isFocused(), !Task.isCancelled else { return }
-        performShortcut(choice, target: input.pid)
     }
 
     private func performShortcut(_ action: ShortcutAction, target pid: pid_t) {
@@ -364,7 +351,7 @@ import OSLog
         guard NSPasteboard.general.setData(png, forType: .png) else { inform("复制失败，请重试"); return }
         if let tiff = recentImage.tiffRepresentation { NSPasteboard.general.setData(tiff, forType: .tiff) }
         clipboard.poll()
-        copyFeedback.show()
+        shortcutFeedback.showCopied()
     }
     private func postShortcut(key: CGKeyCode, to pid: pid_t) -> Bool {
         let source = CGEventSource(stateID: .combinedSessionState)
