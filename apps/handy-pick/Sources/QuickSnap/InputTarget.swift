@@ -8,7 +8,6 @@ struct InputTarget: @unchecked Sendable {
         case copyFocused(InputTarget)
         case unknownSelection
         case paste(InputTarget)
-        case capture
         case unavailable
     }
     private enum Selection {
@@ -58,28 +57,40 @@ struct InputTarget: @unchecked Sendable {
 
     @MainActor static func resolve(at point: CGPoint, foregroundPID: pid_t, actions: Set<ShortcutAction>) async -> Action {
         let deadline = ProcessInfo.processInfo.systemUptime + 0.9
-        let enabled = await perform(until: deadline) { enableWebAccessibility(for: foregroundPID) }
+        let enabled = await perform(until: deadline) {
+            let app = AXUIElementCreateApplication(foregroundPID)
+            // Chromium enables its basic accessibility tree on the first app
+            // role query. A system-wide hit test alone may only see browser chrome.
+            _ = attribute(app, kAXRoleAttribute)
+            return enableElectronAccessibility(app, pid: foregroundPID)
+        }
         if enabled { try? await Task.sleep(for: .milliseconds(100)) }
+        var fallback: Action = .unavailable
         for attempt in 0..<4 {
             guard stillTargets(foregroundPID) else { return .unavailable }
             guard ProcessInfo.processInfo.systemUptime < deadline else { break }
             let result = await perform(until: deadline) {
-                action(at: point, pid: foregroundPID, allowed: actions, finalAttempt: attempt == 3)
+                action(at: point, pid: foregroundPID, allowed: actions)
             }
             guard stillTargets(foregroundPID) else { return .unavailable }
-            guard ProcessInfo.processInfo.systemUptime < deadline else { break }
-            if let result { return result }
-            if attempt < 3 { try? await Task.sleep(for: .milliseconds(60)) }
+            if let result {
+                // A confirmed editor may expose its selection after a retry.
+                // Once found, keep it distinct from an unclassified surface.
+                guard case .unknownSelection = result else { return result }
+                fallback = .unknownSelection
+            }
+            if attempt < 3, ProcessInfo.processInfo.systemUptime < deadline {
+                try? await Task.sleep(for: .milliseconds(60))
+            }
         }
-        return .unavailable
+        return stillTargets(foregroundPID) ? fallback : .unavailable
     }
 
     @MainActor private static func stillTargets(_ pid: pid_t) -> Bool {
         !Task.isCancelled && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
     }
 
-    private static func action(at point: CGPoint, pid: pid_t, allowed: Set<ShortcutAction>,
-                               finalAttempt: Bool) -> Action? {
+    private static func action(at point: CGPoint, pid: pid_t, allowed: Set<ShortcutAction>) -> Action? {
         let system = AXUIElementCreateSystemWide()
         var hit: AXUIElement?
         guard prepare(system),
@@ -88,9 +99,8 @@ struct InputTarget: @unchecked Sendable {
         var hitPID: pid_t = 0
         guard AXUIElementGetPid(hit, &hitPID) == .success, hitPID > 0,
               hitPID != ProcessInfo.processInfo.processIdentifier else { return nil }
-        // Copy and paste belong to the foreground app. Capture may also start over
-        // another app or the desktop without activating it.
-        if hitPID != pid { return allowed.contains(.capture) ? .capture : .unavailable }
+        // Copy and paste belong to the foreground app.
+        if hitPID != pid { return .unavailable }
         let canCopy = allowed.contains(.copy)
         let canPaste = allowed.contains(.paste)
         if canCopy, let copy = copyAction(for: selection(at: hit), pid: pid) { return copy }
@@ -104,12 +114,12 @@ struct InputTarget: @unchecked Sendable {
                 // the actual paste target before deciding that it has no selection.
                 let selection = selection(of: input.element)
                 if let copy = copyAction(for: selection, pid: pid) { return copy }
-                guard case .empty = selection else { return finalAttempt ? .unknownSelection : nil }
+                guard case .empty = selection else { return .unknownSelection }
             }
             return canPaste ? .paste(input) : .unavailable
         }
         if canConfirmBackground(hit, at: point, pid: pid) {
-            return allowed.contains(.capture) ? .capture : .unavailable
+            return .unavailable
         }
         return nil
     }
@@ -152,17 +162,28 @@ struct InputTarget: @unchecked Sendable {
     private static func isConfirmedBackgroundElement(_ start: AXUIElement) -> Bool {
         var current = start
         var confirmedLeaf = false
+        var needsReadOnlyWebArea = false
         for _ in 0..<12 {
             guard let role = attribute(current, kAXRoleAttribute) as? String else { return false }
             if ["AXTextArea", "AXTextField", "AXComboBox", "AXUnknown"].contains(role) { return false }
-            if ["AXWindow", "AXApplication"].contains(role) { return confirmedLeaf }
+            if ["AXWindow", "AXApplication"].contains(role) { return confirmedLeaf && !needsReadOnlyWebArea }
             let editable = attribute(current, kAXIsEditableAttribute) as? Bool
             if editable == true || webEditableHost(of: current) != nil { return false }
-            if ["AXGroup", "AXWebArea", "AXScrollArea"].contains(role) {
-                // Unclassified wrappers are common on web pages. They may
-                // enclose a known leaf, but are not evidence on their own.
-                if editable == false { confirmedLeaf = true }
-                guard confirmedLeaf else { return false }
+            if role == "AXWebArea" {
+                // Chromium exposes blank document space as AXWebArea, without
+                // AXEditable. Its text and selection setters still report read-only.
+                guard editable == false || hasReadOnlyWebText(current) else { return false }
+                confirmedLeaf = true
+                needsReadOnlyWebArea = false
+            } else if ["AXGroup", "AXScrollArea"].contains(role) {
+                if editable == false {
+                    confirmedLeaf = true
+                } else if !confirmedLeaf {
+                    // The same generic AX roles are used in native custom views.
+                    // Require a read-only web document above an unmarked hit.
+                    guard hasReadOnlyWebText(current) else { return false }
+                    needsReadOnlyWebArea = true
+                }
             } else if ["AXButton", "AXImage", "AXStaticText", "AXLink", "AXToolbar", "AXMenuBar", "AXMenuItem"].contains(role) {
                 confirmedLeaf = true
             } else { return false }
@@ -170,6 +191,13 @@ struct InputTarget: @unchecked Sendable {
             current = parent
         }
         return false
+    }
+
+    private static func hasReadOnlyWebText(_ element: AXUIElement) -> Bool {
+        let (ancestorStatus, _) = readAttribute(element, "AXEditableAncestor")
+        return (ancestorStatus == .attributeUnsupported || ancestorStatus == .noValue)
+            && isSettable(element, kAXValueAttribute) == false
+            && isSettable(element, kAXSelectedTextAttribute) == false
     }
 
     private static func copyAction(for selection: Selection, pid: pid_t) -> Action? {
@@ -254,14 +282,13 @@ struct InputTarget: @unchecked Sendable {
         return .unreadableRange(element)
     }
 
-    private static func enableWebAccessibility(for pid: pid_t) -> Bool {
+    private static func enableElectronAccessibility(_ app: AXUIElement, pid: pid_t) -> Bool {
         guard AXIsProcessTrusted(), pid > 0, pid != ProcessInfo.processInfo.processIdentifier,
               let bundle = NSRunningApplication(processIdentifier: pid)?.bundleURL else { return false }
         // Electron documents this opt-in for third-party accessibility clients:
         // https://www.electronjs.org/docs/latest/tutorial/accessibility#macos
         let frameworks = bundle.appendingPathComponent("Contents/Frameworks")
         guard FileManager.default.fileExists(atPath: frameworks.appendingPathComponent("Electron Framework.framework").path) else { return false }
-        let app = AXUIElementCreateApplication(pid)
         let name = "AXManualAccessibility"
         guard attribute(app, name) as? Bool != true else { return false }
         guard prepare(app) else { return false }
@@ -374,11 +401,16 @@ struct InputTarget: @unchecked Sendable {
         let role = attribute(element, kAXRoleAttribute) as? String ?? ""
         let secure = attribute(element, kAXSubroleAttribute) as? String == kAXSecureTextFieldSubrole as String
         let editable = attribute(element, kAXIsEditableAttribute) as? Bool
+        let valueSettable = isSettable(element, kAXValueAttribute)
+        let selectedTextSettable = isSettable(element, kAXSelectedTextAttribute)
+        // Chromium can advertise AXEditableAncestor on a read-only text field.
+        let confirmedWebHost = webHost && (role == kAXGroupRole as String
+            || editable == true || valueSettable == true || selectedTextSettable == true)
         guard !isTerminalHelper(element),
               InputPolicy.canPaste(role: role, secure: secure,
                   enabled: attribute(element, kAXEnabledAttribute) as? Bool, editable: editable,
-                  valueSettable: isSettable(element, kAXValueAttribute),
-                  selectedTextSettable: isSettable(element, kAXSelectedTextAttribute), webEditableHost: webHost) else { return nil }
+                  valueSettable: valueSettable == true, selectedTextSettable: selectedTextSettable == true,
+                  webEditableHost: confirmedWebHost) else { return nil }
         var pid: pid_t = 0
         guard AXUIElementGetPid(element, &pid) == .success,
               pid > 0, pid != ProcessInfo.processInfo.processIdentifier else { return nil }
@@ -447,9 +479,12 @@ struct InputTarget: @unchecked Sendable {
         return false
     }
 
-    private static func isSettable(_ element: AXUIElement, _ name: String) -> Bool {
+    private static func isSettable(_ element: AXUIElement, _ name: String) -> Bool? {
+        guard prepare(element) else { return nil }
         var result: DarwinBoolean = false
-        return prepare(element) && AXUIElementIsAttributeSettable(element, name as CFString, &result) == .success && result.boolValue
+        let status = AXUIElementIsAttributeSettable(element, name as CFString, &result)
+        if status == .attributeUnsupported { return false }
+        return status == .success ? result.boolValue : nil
     }
 
     private static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {

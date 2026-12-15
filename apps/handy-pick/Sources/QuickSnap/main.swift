@@ -15,9 +15,11 @@ import OSLog
     private var recentImage: NSImage?
     private var routingTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
+    private var captureTimeout: Task<Void, Never>?
     private var captureGeneration = 0
     private var permissionTimer: Timer?
     private var lastPermissionsReady = false
+    private var didRequestAccessibility = false
     private var recordingAction: ShortcutAction?
     private let shortcutSettings = ShortcutSettings()
     private var shortcutDescriptions: [String] {
@@ -92,7 +94,7 @@ import OSLog
             self.shortcutMode = mode
             self.startMonitoring()
         }
-        panel.onPermission = { [weak self] in self?.requestPermission() }
+        panel.onPermission = { [weak self] in self?.requestAccessibilityPermission() }
         trigger.onAction = { [weak self] invocation, pid in self?.handleShortcut(invocation, target: pid) }
         trigger.onInteraction = { [weak self] in self?.cancelRouting() }
         trigger.onRecorded = { [weak self] value in
@@ -166,6 +168,8 @@ import OSLog
         captureGeneration &+= 1
         captureTask?.cancel()
         captureTask = nil
+        captureTimeout?.cancel()
+        captureTimeout = nil
         capture.cancel()
         updateSuspension()
     }
@@ -181,11 +185,11 @@ import OSLog
         lastPermissionsReady = permissionsReady
         guard lastPermissionsReady else { inform("需要辅助功能权限才能使用快捷键"); return }
         guard monitoringWanted else { inform("已暂停"); return }
-        inform(trigger.start(active: true) ? "已启用" : "无法监听，请检查辅助功能权限")
+        inform(trigger.start(active: true) ? "已启用" : "快捷键监听启动失败")
     }
 
     private func beginRecording(_ action: ShortcutAction) {
-        guard AXIsProcessTrusted() else { requestPermission(); return }
+        guard permissionsReady else { requestAccessibilityPermission(); return }
         cancelRouting()
         recordingAction = action
         if trigger.beginRecording() {
@@ -212,7 +216,8 @@ import OSLog
         let copy = add("复制最近截图", #selector(copyRecent), to: menu); copy.isEnabled = recentImage != nil
         add("清空剪贴板记录", #selector(clearHistory), to: menu)
         add(trigger.running ? "暂停" : "启用", #selector(toggle), to: menu)
-        if !permissionsReady || !CGPreflightScreenCaptureAccess() { add("授予权限…", #selector(requestPermission), to: menu) }
+        if !permissionsReady { add("开启辅助功能权限…", #selector(requestAccessibilityPermission), to: menu) }
+        if !CGPreflightScreenCaptureAccess() { add("开启屏幕录制权限…", #selector(requestScreenCapturePermission), to: menu) }
         menu.addItem(.separator()); add("退出 \(AppIdentity.displayName)", #selector(quit), to: menu)
         return menu
     }
@@ -230,7 +235,12 @@ import OSLog
     }
     private func beginCapture(delay: Duration = .zero) {
         guard !capture.active, captureTask == nil else { return }
-        guard CGPreflightScreenCaptureAccess() else { requestScreenCapturePermission(); return }
+        guard CGPreflightScreenCaptureAccess() else {
+            shortcutPanel.dismiss()
+            showShortcutHint("请在菜单中开启屏幕录制权限", outcome: "capture-permission-required")
+            return
+        }
+        recordGestureOutcome("capture-shortcut-started")
         shortcutFeedback.hide()
         shortcutPanel.dismiss()
         captureGeneration &+= 1
@@ -240,6 +250,8 @@ import OSLog
             defer {
                 if generation == captureGeneration {
                     captureTask = nil
+                    captureTimeout?.cancel()
+                    captureTimeout = nil
                     updateSuspension()
                 }
             }
@@ -257,10 +269,18 @@ import OSLog
                     self.copyRecent(); self.inform("截图已复制")
                     NSSound(named: "Pop")?.play()
                 }
+                recordGestureOutcome("capture-overlay-shown")
             } catch {
                 guard generation == captureGeneration, !Task.isCancelled else { return }
-                inform("截图失败：\(error.localizedDescription)")
+                showShortcutHint("截图失败，双击重试", outcome: "capture-failed")
+                gestureLog.error("ScreenCaptureKit error \((error as NSError).code, privacy: .public)")
             }
+        }
+        captureTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            guard let self, generation == captureGeneration, captureTask != nil else { return }
+            cancelCapture()
+            showShortcutHint("截图超时，双击重试", outcome: "capture-timed-out")
         }
         updateSuspension()
     }
@@ -293,30 +313,40 @@ import OSLog
                     recordGestureOutcome("selected-text-copied")
                     inform("已复制选中文字")
                     shortcutFeedback.showCopied()
-                } else { inform("复制失败，请重试") }
+                } else {
+                    finishSharedShortcut(actions, target: pid, hint: "复制失败，请重试", outcome: "copy-write-failed")
+                }
             case .copyFocused(let input):
-                if await input.isFocused(), !Task.isCancelled {
-                    performShortcut(.copy, target: pid)
-                } else if !Task.isCancelled {
-                    showShortcutHint("点一下选区所在的控件，再试复制", outcome: "copy-focus-unconfirmed")
+                if !(await input.isFocused()) || Task.isCancelled || !performShortcut(.copy, target: pid) {
+                    finishSharedShortcut(actions, target: pid, hint: "点一下选区所在的控件，再试复制",
+                                         outcome: "copy-focus-unconfirmed")
                 }
             case .unknownSelection:
-                showShortcutHint("无法确认选区，可使用独立粘贴键", outcome: "shared-shortcut-selection-unknown")
+                finishSharedShortcut(actions, target: pid, hint: "无法确认选区，可使用独立粘贴键",
+                                     outcome: "shared-shortcut-selection-unknown")
             case .paste(let input):
                 guard !(NSPasteboard.general.types?.isEmpty ?? true) else {
-                    showShortcutHint("剪贴板为空", outcome: "paste-clipboard-empty")
+                    finishSharedShortcut(actions, target: pid, hint: "剪贴板为空", outcome: "paste-clipboard-empty")
                     return
                 }
-                if await input.focusForEditing(), !Task.isCancelled {
-                    performShortcut(.paste, target: pid)
-                } else if !Task.isCancelled {
-                    showShortcutHint("点一下目标输入框，再试粘贴", outcome: "paste-focus-unconfirmed")
+                if !(await input.focusForEditing()) || Task.isCancelled || !performShortcut(.paste, target: pid) {
+                    finishSharedShortcut(actions, target: pid, hint: "点一下目标输入框，再试粘贴",
+                                         outcome: "paste-focus-unconfirmed")
                 }
-            case .capture:
-                performShortcut(.capture, target: pid)
             case .unavailable:
-                showShortcutHint("这里没有可用的快捷键动作", outcome: "shared-shortcut-no-match")
+                finishSharedShortcut(actions, target: pid, hint: "当前位置没有匹配的复制或粘贴动作",
+                                     outcome: "shared-shortcut-no-match")
             }
+        }
+    }
+
+    private func finishSharedShortcut(_ actions: Set<ShortcutAction>, target pid: pid_t,
+                                      hint: String, outcome: String) {
+        guard !Task.isCancelled, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
+        if actions.contains(.capture) {
+            performShortcut(.capture, target: pid)
+        } else {
+            showShortcutHint(hint, outcome: outcome)
         }
     }
 
@@ -326,22 +356,20 @@ import OSLog
         self.routingTask = nil
     }
 
-    private func performShortcut(_ action: ShortcutAction, target pid: pid_t) {
+    @discardableResult private func performShortcut(_ action: ShortcutAction, target pid: pid_t) -> Bool {
         switch action {
         case .copy:
-            if postShortcut(key: 8, to: pid) { // C
-                recordGestureOutcome("copy-shortcut-posted")
-                inform("已发送复制")
-            }
+            guard postShortcut(key: 8, to: pid) else { return false } // C
+            recordGestureOutcome("copy-shortcut-posted")
+            inform("已发送复制")
         case .paste:
-            if postShortcut(key: 9, to: pid) { // V
-                recordGestureOutcome("paste-shortcut-posted")
-                inform("已发送粘贴")
-            }
+            guard postShortcut(key: 9, to: pid) else { return false } // V
+            recordGestureOutcome("paste-shortcut-posted")
+            inform("已发送粘贴")
         case .capture:
-            recordGestureOutcome("capture-shortcut-started")
             beginCapture()
         }
+        return true
     }
 
     @objc private func copyRecent() {
@@ -367,18 +395,19 @@ import OSLog
         return true
     }
 
-    @objc private func requestPermission() {
+    @objc private func requestAccessibilityPermission() {
         shortcutPanel.dismiss()
-        if !AXIsProcessTrusted() {
+        guard !permissionsReady else { reconcilePermissions(); return }
+        if !didRequestAccessibility {
+            didRequestAccessibility = true
             let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
             _ = AXIsProcessTrustedWithOptions(options)
-            openSettings("Privacy_Accessibility")
-        } else if !CGPreflightScreenCaptureAccess() {
-            requestScreenCapturePermission()
-        } else { startMonitoring() }
+        }
+        openSettings("Privacy_Accessibility")
     }
-    private func requestScreenCapturePermission() {
+    @objc private func requestScreenCapturePermission() {
         shortcutPanel.dismiss()
+        guard !CGPreflightScreenCaptureAccess() else { return }
         inform("请先授予屏幕录制权限")
         _ = CGRequestScreenCaptureAccess()
         openSettings("Privacy_ScreenCapture")

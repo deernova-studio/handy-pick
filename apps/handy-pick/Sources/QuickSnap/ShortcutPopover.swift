@@ -18,6 +18,9 @@ final class ShortcutPopover: NSViewController {
     private let settings = PaperlightSurface()
     private var settingsExpanded = false
     private var availableHeight: CGFloat = .infinity
+    private let panelWidth: CGFloat = 360
+    private let compactWidth: CGFloat = 176
+    private let horizontalInset: CGFloat = 16
     private let headerHeight: CGFloat = 48
     private let settingsHeight: CGFloat = 152
     private var history: [ClipboardHistory.Entry] = []
@@ -30,12 +33,10 @@ final class ShortcutPopover: NSViewController {
     private var needsPermission = false
 
     override func loadView() {
-        let root = PaperlightSurface(frame: NSRect(x: 0, y: 0, width: 360, height: headerHeight))
+        let root = PaperlightSurface(frame: NSRect(x: 0, y: 0, width: compactWidth, height: headerHeight))
         historyLabel.font = Paperlight.label
         historyLabel.textColor = Paperlight.secondary
-        historyLabel.frame = NSRect(x: 16, y: 16, width: 180, height: 20)
         root.addSubview(historyLabel)
-        settingsButton.frame = NSRect(x: 320, y: 12, width: 24, height: 24)
         settingsButton.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "快捷键设置")
         settingsButton.setButtonType(.pushOnPushOff)
         settingsButton.setAccessibilityLabel("快捷键设置")
@@ -45,7 +46,8 @@ final class ShortcutPopover: NSViewController {
         root.addSubview(settingsButton)
         settings.isHidden = true
         root.addSubview(settings)
-        let divider = PaperlightSurface(frame: NSRect(x: 16, y: 0, width: 328, height: Paperlight.hairline(root)))
+        let divider = PaperlightSurface(frame: NSRect(x: horizontalInset, y: 0, width: panelWidth - 2 * horizontalInset,
+                                                     height: Paperlight.hairline(root)))
         divider.fill = Paperlight.line
         settings.addSubview(divider)
         let modeLabel = NSTextField(labelWithString: "触发方式")
@@ -195,7 +197,7 @@ final class ShortcutPopover: NSViewController {
         grid.subviews.forEach { $0.removeFromSuperview() }
         let rows = (entries.count + 2) / 3
         let contentHeight = max(0, CGFloat(rows) * 120 - 8)
-        grid.frame = NSRect(x: 0, y: 0, width: 328, height: contentHeight)
+        grid.frame = NSRect(x: 0, y: 0, width: panelWidth - 2 * horizontalInset, height: contentHeight)
         typeFilter.isHidden = history.isEmpty
         layoutSections()
         for (index, entry) in entries.enumerated() {
@@ -212,19 +214,23 @@ final class ShortcutPopover: NSViewController {
 
     private func layoutSections() {
         let contentHeight = grid.frame.height
+        let width = history.isEmpty && !settingsExpanded ? compactWidth : panelWidth
+        settingsButton.frame = NSRect(x: width - horizontalInset - 24, y: 12, width: 24, height: 24)
+        let titleRight = history.isEmpty ? settingsButton.frame.minX : typeFilter.frame.minX
+        historyLabel.frame = NSRect(x: horizontalInset, y: 16, width: titleRight - horizontalInset - 8, height: 20)
         let settingsSpace = settingsExpanded ? settingsHeight : 0
         let spacing: CGFloat = contentHeight > 0 ? 12 : 0
         let viewport = min(contentHeight, 352, max(0, availableHeight - headerHeight - spacing - settingsSpace))
         let previousY = scroll.contentView.bounds.origin.y
-        scroll.frame = NSRect(x: 16, y: headerHeight, width: 328, height: viewport)
+        scroll.frame = NSRect(x: horizontalInset, y: headerHeight, width: panelWidth - 2 * horizontalInset, height: viewport)
         scroll.hasVerticalScroller = contentHeight > viewport
         scroll.contentView.scroll(to: NSPoint(x: 0, y: min(previousY, max(0, contentHeight - viewport))))
         scroll.reflectScrolledClipView(scroll.contentView)
         scroll.isHidden = viewport == 0
         let historyBottom = headerHeight + viewport + spacing
-        settings.frame = NSRect(x: 0, y: historyBottom, width: 360, height: settingsHeight)
+        settings.frame = NSRect(x: 0, y: historyBottom, width: panelWidth, height: settingsHeight)
         settings.isHidden = !settingsExpanded
-        let size = NSSize(width: 360, height: historyBottom + settingsSpace)
+        let size = NSSize(width: width, height: historyBottom + settingsSpace)
         if preferredContentSize != size {
             preferredContentSize = size
             onSizeChange?(size)
