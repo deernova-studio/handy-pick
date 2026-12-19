@@ -13,6 +13,7 @@ import OSLog
     private let clipboard = ClipboardMonitor()
     private let historyPreview = HistoryPreview()
     private let desktopPins = DesktopPins()
+    private let imageIndex = ImageTextIndex()
     private var recentImage: NSImage?
     private var routingTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
@@ -65,17 +66,32 @@ import OSLog
         }
         panel.onPeek = { [weak self] entry, row in
             guard let self else { return }
+            self.imageIndex.prioritize(entry.id)
             self.peek.show(entry, at: row, nextTo: self.shortcutPanel)
         }
         panel.onHidePeek = { [weak self] animated in self?.peek.hide(animated: animated) }
         panel.onPin = { [weak self] in self?.preferences.togglePin($0) }
         panel.onSizeChange = { [weak self] size in self?.shortcutPanel.resize(to: size) }
+        panel.imageIndex = imageIndex
+        historyPreview.imageIndex = imageIndex
+        preferences.onRetryImages = { [weak self] in
+            self?.preferences.feedback("已将识别失败的图片加入重试队列")
+            self?.imageIndex.retryFailures()
+        }
+        imageIndex.onChange = { [weak self] in
+            guard let self else { return }
+            self.preferences.updateImageSearch(self.imageIndex)
+            self.panel.imageIndexDidChange()
+        }
+        imageIndex.onError = { [weak self] in self?.preferences.feedback($0, error: true) }
         clipboard.onChange = { [weak self] entries in
-            self?.preferences.updateHistory(entries)
-            self?.panel.updateHistory(entries)
+            guard let self else { return }
+            self.preferences.updateHistory(entries)
+            self.imageIndex.update(entries, enabled: self.preferences.imageSearchEnabled)
+            self.panel.updateHistory(entries)
             let ids = Set(entries.map(\.id))
-            self?.historyPreview.retainOnly(ids)
-            self?.desktopPins.retainOnly(ids)
+            self.historyPreview.retainOnly(ids)
+            self.desktopPins.retainOnly(ids)
         }
         desktopPins.onFocusChange = { [weak self] in self?.updateSuspension() }
         desktopPins.onCopy = { [weak self] image in
@@ -100,13 +116,14 @@ import OSLog
             guard let self, let entry = self.historyPreview.resolve?(id) else { return }
             let position = self.panel.position
             let ids = self.panel.orderedIDs
+            let words = self.panel.searchWords
             let screen = self.shortcutPanel.screen
             self.shortcutPanel.dismiss()
             self.historyPreview.onReturnToList = { [weak self] selected in
                 guard let self, let button = self.status.button else { return }
                 self.shortcutPanel.show(below: button, returningTo: position, selected: selected)
             }
-            self.historyPreview.show(entry, orderedIDs: ids, screen: screen)
+            self.historyPreview.show(entry, orderedIDs: ids, screen: screen, searchWords: words)
             self.updateSuspension()
         }
         panel.onSelect = historyPreview.onSelect
@@ -158,6 +175,7 @@ import OSLog
     }
 
     private func applyPreferences() {
+        imageIndex.update(clipboard.history.entries, enabled: preferences.imageSearchEnabled)
         if preferences.desktopPinsEnabled {
             panel.onDesktopPin = { [weak self] id in self?.pinHistoryImage(id) }
             historyPreview.onDesktopPin = { [weak self] image, id in self?.desktopPins.show(image, sourceID: id) }
@@ -513,6 +531,7 @@ import OSLog
         trigger.stop()
         historyPreview.dismiss()
         desktopPins.closeAll()
+        imageIndex.update([], enabled: false)
         clipboard.stop()
     }
 }

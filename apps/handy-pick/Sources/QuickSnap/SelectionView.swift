@@ -10,7 +10,9 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         (editsWholeImage ? 348 : Self.toolbarWidth) + (onDesktopPin == nil ? 0 : 42)
     }
     var onDesktopPin: ((CGImage) -> Void)?
-    private var cachedAnalysis: ImageAnalysis?
+    var searchHighlights: [CGRect] = []
+    var cachedAnalysis: ImageAnalysis?
+    var onOriginalAnalysis: ((ImageAnalysis) -> Void)?
     let image: CGImage
     private let editsWholeImage: Bool
     var onComplete: ((CGImage?) -> Void)?
@@ -278,7 +280,12 @@ final class SelectionView: NSView, NSTextFieldDelegate {
     private func beginTextSelection() {
         guard textSelection == nil, let crop = AnnotationRenderer.render(image: image, selection: selection, logicalSize: bounds.size, annotations: annotations) else { return }
         let layer = ImageTextSelection(image: crop, frame: selection, quiet: editsWholeImage, cached: cachedAnalysis)
-        layer.onAnalysis = { [weak self] in self?.cachedAnalysis = $0 }
+        if annotations.isEmpty { layer.searchHighlights = searchHighlights }
+        let isOriginal = editsWholeImage && annotations.isEmpty
+        layer.onAnalysis = { [weak self] analysis in
+            self?.cachedAnalysis = analysis
+            if isOriginal { self?.onOriginalAnalysis?(analysis) }
+        }
         layer.onCancel = { [weak self] in
             guard let self else { return }
             if self.editsWholeImage { self.onComplete?(nil) }

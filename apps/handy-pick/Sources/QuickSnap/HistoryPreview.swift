@@ -2,13 +2,15 @@ import AppKit
 import QuickSnapCore
 
 /// A session-only preview. Opening it never reads or writes the system clipboard.
-final class HistoryPreview: NSObject, NSWindowDelegate {
+@MainActor final class HistoryPreview: NSObject, NSWindowDelegate {
     private(set) var entryID: UUID?
     private(set) var window: NSPanel?
     var onDismiss: (() -> Void)?
     var onFocusChange: (() -> Void)?
     var onEditedImage: ((CGImage) -> Void)?
     var onDesktopPin: ((CGImage, UUID) -> Void)?
+    var imageIndex: ImageTextIndex?
+    private var searchWords: [String] = []
     /// Looks up the latest entry when stepping, so no image data is kept here.
     var resolve: ((UUID) -> ClipboardHistory.Entry?)?
     /// Space or Esc: called after the preview has closed.
@@ -23,8 +25,9 @@ final class HistoryPreview: NSObject, NSWindowDelegate {
     private var imageEditor: HistoryImageEditor?
     private static let footerHeight: CGFloat = 30
 
-    func show(_ entry: ClipboardHistory.Entry, orderedIDs: [UUID], screen: NSScreen?) {
+    func show(_ entry: ClipboardHistory.Entry, orderedIDs: [UUID], screen: NSScreen?, searchWords: [String] = []) {
         self.orderedIDs = orderedIDs
+        self.searchWords = searchWords
         if let panel = window {
             // Reuse the open window: swap content in place and keep its frame.
             display(entry, animated: true)
@@ -133,6 +136,14 @@ final class HistoryPreview: NSObject, NSWindowDelegate {
             }
         }
         let content = Self.contentView(for: entry.content, size: host.bounds.size, onDesktopPin: pin)
+        if let editor = (content as? HistoryImageEditor)?.editor, let imageIndex {
+            imageIndex.prioritize(entry.id)
+            editor.searchHighlights = imageIndex.matchingLines(for: entry.id, words: searchWords).map(\.box)
+            editor.cachedAnalysis = imageIndex.cachedAnalysis(for: entry.id)
+            editor.onOriginalAnalysis = { [weak imageIndex, id = entry.id] analysis in
+                imageIndex?.remember(analysis, for: id)
+            }
+        }
         content.frame = host.bounds
         content.autoresizingMask = [.width, .height]
         if animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
@@ -249,6 +260,7 @@ final class HistoryPreview: NSObject, NSWindowDelegate {
         host = nil; statusLabel = nil; imageEditor = nil
         orderedIDs = []
         onReturnToList = nil
+        searchWords = []
         onDismiss?()
     }
 }
