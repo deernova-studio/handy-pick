@@ -308,7 +308,8 @@ struct PreferencesView: View {
             }
             if model.imageSearchEnabled {
                 rowLine
-                PrefRow(model.imagesRemaining > 0 ? "正在识别，还剩 \(model.imagesRemaining) 张" : "没有待识别的图片",
+                let status = model.imageFailures > 0 ? "有图片需要重试" : "没有待识别的图片"
+                PrefRow(model.imagesRemaining > 0 ? "正在识别，还剩 \(model.imagesRemaining) 张" : status,
                         detail: model.imageFailures == 0 ? "新图片会在后台自动识别" : "\(model.imageFailures) 张识别失败") {
                     if model.imageFailures > 0 {
                         Button("重试失败项") { model.onRetryImages?() }.controlSize(.small)

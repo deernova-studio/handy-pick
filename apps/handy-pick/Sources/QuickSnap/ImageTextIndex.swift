@@ -80,6 +80,8 @@ import VisionKit
 
     func lines(for id: UUID) -> [Line] { results[id] ?? [] }
 
+    func recognitionFailed(for id: UUID) -> Bool { failed.contains(id) }
+
     func cachedAnalysis(for id: UUID) -> ImageAnalysis? {
         guard let position = recent.firstIndex(where: { $0.id == id }) else { return nil }
         let item = recent.remove(at: position)

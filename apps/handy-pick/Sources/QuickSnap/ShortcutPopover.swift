@@ -290,7 +290,7 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         searchField.frame = NSRect(x: 10, y: 10, width: w - 54, height: 30)
         gearButton.frame = NSRect(x: w - 38, y: 11, width: 28, height: 28)
         segmented.frame = NSRect(x: 10, y: 47, width: segmented.frame.width, height: 24)
-        countLabel.frame = NSRect(x: w - 102, y: 51, width: 90, height: 16)
+        countLabel.frame = NSRect(x: w - 148, y: 51, width: 136, height: 16)
         topLine.frame = NSRect(x: 0, y: Metrics.top - 1, width: w, height: 1)
         scroll.frame = NSRect(x: 0, y: Metrics.top, width: w, height: listHeight)
         emptyLabel.frame = NSRect(x: 24, y: Metrics.top + (listHeight - 18) / 2, width: w - 48, height: 18)
@@ -547,12 +547,18 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
     }
 
     private func updateResultStatus() {
-        let pending = filter != 2 && !query.isEmpty && (imageIndex?.remaining ?? 0) > 0
-        countLabel.stringValue = (pending ? "识别中 · " : "") + "\(visible.count) 条"
+        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        let searchesImages = filter != 2 && !trimmed.isEmpty
+        let pending = searchesImages && (imageIndex?.remaining ?? 0) > 0
+        let incomplete = searchesImages && (imageIndex?.failedCount ?? 0) > 0 && entries.contains {
+            (filter != 3 || $0.pinned) && imageIndex?.recognitionFailed(for: $0.id) == true
+        }
+        let status = pending ? "识别中 · " : (incomplete ? "识别不全 · " : "")
+        countLabel.stringValue = status + "\(visible.count) 条"
         emptyLabel.isHidden = !visible.isEmpty
         if visible.isEmpty {
-            let trimmed = query.trimmingCharacters(in: .whitespaces)
             if pending { emptyLabel.stringValue = "正在识别图片文字…" }
+            else if incomplete { emptyLabel.stringValue = "部分图片识别失败，请在「偏好设置 → 实验室」重试" }
             else if !trimmed.isEmpty { emptyLabel.stringValue = "没有匹配“\(trimmed)”的记录" }
             else if filter == 3 { emptyLabel.stringValue = "还没有固定的记录" }
             else { emptyLabel.stringValue = entries.isEmpty ? "暂无记录，复制的内容会出现在这里" : "这个分类下暂无记录" }
