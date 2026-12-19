@@ -66,7 +66,7 @@ import OSLog
             guard let self else { return }
             self.peek.show(entry, at: row, nextTo: self.shortcutPanel)
         }
-        panel.onHidePeek = { [weak self] in self?.peek.hide() }
+        panel.onHidePeek = { [weak self] animated in self?.peek.hide(animated: animated) }
         panel.onPin = { [weak self] in self?.preferences.togglePin($0) }
         panel.onSizeChange = { [weak self] size in self?.shortcutPanel.resize(to: size) }
         clipboard.onChange = { [weak self] entries in
@@ -127,8 +127,8 @@ import OSLog
 
     @objc private func statusClicked() {
         reconcilePermissions()
-        if shortcutPanel.isVisible {
-            shortcutPanel.dismiss()
+        if shortcutPanel.isPresented {
+            shortcutPanel.dismiss(animated: true)
             return
         }
         cancelRouting()
@@ -170,7 +170,7 @@ import OSLog
         // Give the non-activating panel's field editor time to relinquish focus.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.07) { [weak self] in
             guard let self else { return }
-            guard !self.shortcutPanel.isVisible, !self.preferencesWindow.isKey,
+            guard !self.shortcutPanel.isPresented, !self.preferencesWindow.isKey,
                   NSPasteboard.general.changeCount == count,
                   self.performShortcut(.paste, target: pid) else {
                 self.shortcutFeedback.showHint("目标或剪贴板已变化，未粘贴")
@@ -199,7 +199,7 @@ import OSLog
 
     private func updateSuspension() {
         trigger.suspended = capture.active || captureTask != nil || historyPreview.window?.isKeyWindow == true ||
-            shortcutPanel.isVisible || preferencesWindow?.isKey == true
+            shortcutPanel.isPresented || preferencesWindow?.isKey == true
     }
 
     private func reconcilePermissions() {

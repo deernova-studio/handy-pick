@@ -164,8 +164,10 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
     var onClear: (() -> Void)?
     var onSizeChange: ((NSSize) -> Void)?
     var onPeek: ((ClipboardHistory.Entry, NSRect) -> Void)?
-    var onHidePeek: (() -> Void)?
-    var hoverDelay: TimeInterval? = 0.35
+    var onHidePeek: ((Bool) -> Void)?
+    var hoverDelay: TimeInterval? = 0.35 {
+        didSet { if hoverDelay == nil { cancelPeek() } }
+    }
     var pasteByDefault = false { didSet { updateHints() } }
     var pinBinding: ShortcutBinding = .key(35, 1 << 19) { didSet { updateHints() } }
     var paused = false { didSet { updateHints() } }
@@ -298,7 +300,7 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         self.entries = entries
         let alive = Set(entries.map(\.id))
         pixelSizes = pixelSizes.filter { alive.contains($0.key) }
-        if viewIfLoaded?.window?.isVisible == true { reload(keepSelection: true) }
+        if (viewIfLoaded?.window as? ShortcutPanel)?.isPresented == true { reload(keepSelection: true) }
     }
 
     func limitHeight(to available: CGFloat) {
@@ -321,10 +323,14 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
 
     func focusSearch() { view.window?.makeFirstResponder(searchField) }
 
-    func didDismiss() {
-        cancelPeek()
+    func willDismiss(animated: Bool) {
+        cancelPeek(animated: animated)
         hoverID = nil
         pressedID = nil
+    }
+
+    // Keep the rows intact until the window has finished fading out.
+    func didDismiss() {
         visible.removeAll()
         rows.removeAll()
         doc.subviews.forEach { $0.removeFromSuperview() }
@@ -548,15 +554,23 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         hoverTask?.cancel()
         hoverTask = nil
         guard let id else {
-            if !peekManual { cancelPeek() }
+            guard peekID != nil, !peekManual else { return }
+            // Ignore tiny gaps between adjacent rows. A new hover cancels this task.
+            hoverTask = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
+                guard let self, self.hoverID == nil else { return }
+                self.cancelPeek()
+            }
             return
         }
         select(id)
-        if peekID != nil, peekID != id { cancelPeek() }
-        guard let delay = hoverDelay, peekID != id else { return }
+        guard let initialDelay = hoverDelay, peekID != id else { return }
+        // Leave the previous card on screen until the next row is stable.
+        let delay = peekID == nil ? initialDelay : min(initialDelay, 0.14)
         hoverTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
-            guard let self, self.hoverID == id else { return }
+            guard let self, self.hoverID == id, self.selectedID == id,
+                  (self.view.window as? ShortcutPanel)?.isPresented == true else { return }
             self.showPeek(id, manual: false)
         }
     }
@@ -564,19 +578,19 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
     private func showPeek(_ id: UUID, manual: Bool) {
         guard let entry = visible.first(where: { $0.id == id }), let row = rows[id], let window = view.window else { return }
         let rect = row.convert(row.bounds, to: nil).intersection(scroll.convert(scroll.bounds, to: nil))
-        guard !rect.isEmpty else { return }
+        guard !rect.isEmpty, !rect.isNull else { cancelPeek(); return }
         peekID = id
         peekManual = manual
         onPeek?(entry, window.convertToScreen(rect))
     }
 
-    private func cancelPeek() {
+    private func cancelPeek(animated: Bool = true) {
         hoverTask?.cancel()
         hoverTask = nil
         peekManual = false
-        guard peekID != nil else { return }
+        guard peekID != nil || !animated else { return }
         peekID = nil
-        onHidePeek?()
+        onHidePeek?(animated)
     }
 
     @objc private func listScrolled() {
