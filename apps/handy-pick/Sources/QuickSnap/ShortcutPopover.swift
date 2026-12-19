@@ -161,6 +161,7 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
     var onPin: ((UUID) -> Void)?
     var onRemove: ((UUID) -> Void)?
     var onPreview: ((UUID) -> Void)?
+    var onDesktopPin: ((UUID) -> Void)?
     var onClear: (() -> Void)?
     var onSizeChange: ((NSSize) -> Void)?
     var onPeek: ((ClipboardHistory.Entry, NSRect) -> Void)?
@@ -659,13 +660,16 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         select(id)
         cancelPeek()
         let menu = NSMenu()
-        let items: [(String, Selector)] = [
+        var items: [(String, Selector)] = [
             (entry.pinned ? "取消固定" : "固定", #selector(menuPin(_:))),
-            (entry.textValue == nil ? "打开预览（OCR 与标注）…" : "查看完整内容…", #selector(menuPreview(_:))),
-            ("删除", #selector(menuRemove(_:)))
+            (entry.textValue == nil ? "打开预览（OCR 与标注）…" : "查看完整内容…", #selector(menuPreview(_:)))
         ]
+        if entry.textValue == nil, onDesktopPin != nil {
+            items.append(("贴到桌面", #selector(menuDesktopPin(_:))))
+        }
+        items.append(("删除", #selector(menuRemove(_:))))
         for (index, item) in items.enumerated() {
-            if index == 2 { menu.addItem(.separator()) }
+            if index == items.count - 1 { menu.addItem(.separator()) }
             let menuItem = NSMenuItem(title: item.0, action: item.1, keyEquivalent: "")
             menuItem.target = self
             menuItem.representedObject = id
@@ -676,6 +680,7 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
 
     @objc private func menuPin(_ sender: NSMenuItem) { if let id = sender.representedObject as? UUID { onPin?(id) } }
     @objc private func menuPreview(_ sender: NSMenuItem) { if let id = sender.representedObject as? UUID { onPreview?(id) } }
+    @objc private func menuDesktopPin(_ sender: NSMenuItem) { if let id = sender.representedObject as? UUID { onDesktopPin?(id) } }
     @objc private func menuRemove(_ sender: NSMenuItem) { if let id = sender.representedObject as? UUID { onRemove?(id) } }
     @objc private func pinTapped(_ sender: NSButton) { if let row = sender.superview as? ItemView { onPin?(row.entryID) } }
     @objc private func menuTapped(_ sender: NSButton) { cancelPeek(); onMenu?(sender) }

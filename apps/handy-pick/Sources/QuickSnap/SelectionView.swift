@@ -6,7 +6,10 @@ final class SelectionView: NSView, NSTextFieldDelegate {
     static let toolbarWidth: CGFloat = 390
     private static let annotationTools: [Int: Annotation.Kind] = [0: .line, 1: .ellipse, 2: .text, 7: .rectangle, 8: .arrow]
     private(set) var textSelection: ImageTextSelection?
-    var toolbarContentWidth: CGFloat { editsWholeImage ? 348 : Self.toolbarWidth }
+    var toolbarContentWidth: CGFloat {
+        (editsWholeImage ? 348 : Self.toolbarWidth) + (onDesktopPin == nil ? 0 : 42)
+    }
+    var onDesktopPin: ((CGImage) -> Void)?
     private var cachedAnalysis: ImageAnalysis?
     let image: CGImage
     private let editsWholeImage: Bool
@@ -206,7 +209,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         CGPoint(x: min(max(point.x, selection.minX), selection.maxX), y: min(max(point.y, selection.minY), selection.maxY))
     }
     private func showToolbar() {
-        let width = Self.toolbarWidth, height: CGFloat = 44
+        let width = toolbarContentWidth, height: CGFloat = 44
         var y = selection.maxY + 10
         if y + height > bounds.maxY - 8 { y = selection.minY - height - 10 }
         y = min(max(8, y), bounds.maxY-height-8)
@@ -218,9 +221,12 @@ final class SelectionView: NSView, NSTextFieldDelegate {
     }
     func makeToolbar() -> PaperlightGlass {
         let bar = PaperlightGlass(frame: NSRect(x: 0, y: 0, width: toolbarContentWidth, height: 44), radius: 22)
-        let symbols = ["line.diagonal", "circle", "textformat", "arrow.uturn.backward", "xmark", "checkmark", "text.viewfinder", "rectangle", "arrow.up.right"]
-        let labels = ["划线", "画圈", "文字", "撤销", "取消", editsWholeImage ? "复制图片" : "复制截图", "识别并选取文字", "方框", "箭头"]
-        let items: [Int] = editsWholeImage ? [0, 7, 1, 8, 2, 3, 4, 5] : [0, 7, 1, 8, 2, 6, 3, 4, 5]
+        let symbols = ["line.diagonal", "circle", "textformat", "arrow.uturn.backward", "xmark", "checkmark", "text.viewfinder", "rectangle", "arrow.up.right", "rectangle.on.rectangle"]
+        let labels = ["划线", "画圈", "文字", "撤销", "取消", editsWholeImage ? "复制图片" : "复制截图", "识别并选取文字", "方框", "箭头", "贴到桌面"]
+        var items = [0, 7, 1, 8, 2]
+        if !editsWholeImage { items.append(6) }
+        if onDesktopPin != nil { items.append(9) }
+        items += [3, 4, 5]
         for (position, index) in items.enumerated() {
             let button = PaperlightButton(image: NSImage(systemSymbolName: symbols[index], accessibilityDescription: labels[index])!, target: self, action: #selector(toolbarClicked(_:)))
             if index == 2 { button.image = nil; button.drawsTitleInsteadOfImage = true; button.title = "T"; button.font = .systemFont(ofSize: 18, weight: .semibold) }
@@ -253,6 +259,9 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         case 4: onComplete?(nil)
         case 5: complete()
         case 6: toggleTextSelection()
+        case 9:
+            guard let image = renderedSelection() else { NSSound.beep(); return }
+            onDesktopPin?(image)
         default: break
         }
     }
@@ -345,8 +354,11 @@ final class SelectionView: NSView, NSTextFieldDelegate {
             }
         }
         commitText()
-        guard let rendered = AnnotationRenderer.render(image: image, selection: selection, logicalSize: bounds.size, annotations: annotations) else { NSSound.beep(); return }
+        guard let rendered = renderedSelection() else { NSSound.beep(); return }
         onComplete?(rendered)
+    }
+    private func renderedSelection() -> CGImage? {
+        AnnotationRenderer.render(image: image, selection: selection, logicalSize: bounds.size, annotations: annotations)
     }
     override func rightMouseDown(with event: NSEvent) { onComplete?(nil) }
     override func keyDown(with event: NSEvent) {

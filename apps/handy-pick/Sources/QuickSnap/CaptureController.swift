@@ -18,8 +18,14 @@ enum CaptureFailure: LocalizedError {
 }
 
 @MainActor final class CaptureController {
+    enum Outcome {
+        case copy(CGImage)
+        case pin(CGImage)
+        case cancelled
+    }
+
     private var panels: [SelectionPanel] = []
-    private var completion: ((CGImage?) -> Void)?
+    private var completion: ((Outcome) -> Void)?
     var active: Bool { !panels.isEmpty }
 
     func captureScreens() async throws -> [ScreenFrame] {
@@ -43,7 +49,7 @@ enum CaptureFailure: LocalizedError {
         return result
     }
 
-    func show(_ frames: [ScreenFrame], completion: @escaping (CGImage?) -> Void) {
+    func show(_ frames: [ScreenFrame], allowPin: Bool, completion: @escaping (Outcome) -> Void) {
         cancel()
         self.completion = completion
         for frame in frames {
@@ -58,7 +64,10 @@ enum CaptureFailure: LocalizedError {
             panel.backgroundColor = .black
             panel.hasShadow = false
             let view = SelectionView(image: frame.image)
-            view.onComplete = { [weak self] image in self?.finish(image) }
+            view.onComplete = { [weak self] image in self?.finish(image.map(Outcome.copy) ?? .cancelled) }
+            if allowPin {
+                view.onDesktopPin = { [weak self] image in self?.finish(.pin(image)) }
+            }
             panel.contentView = view
             panels.append(panel)
             panel.displayIfNeeded()
@@ -72,14 +81,14 @@ enum CaptureFailure: LocalizedError {
         NSCursor.crosshair.push()
     }
 
-    func cancel() { if active { finish(nil) } }
-    private func finish(_ image: CGImage?) {
+    func cancel() { if active { finish(.cancelled) } }
+    private func finish(_ outcome: Outcome) {
         let callback = completion
         completion = nil
         for panel in panels { panel.orderOut(nil); panel.close() }
         panels.removeAll()
         NSCursor.pop()
-        callback?(image)
+        callback?(outcome)
     }
 
 }

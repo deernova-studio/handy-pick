@@ -8,6 +8,7 @@ final class HistoryPreview: NSObject, NSWindowDelegate {
     var onDismiss: (() -> Void)?
     var onFocusChange: (() -> Void)?
     var onEditedImage: ((CGImage) -> Void)?
+    var onDesktopPin: ((CGImage, UUID) -> Void)?
     /// Looks up the latest entry when stepping, so no image data is kept here.
     var resolve: ((UUID) -> ClipboardHistory.Entry?)?
     /// Space or Esc: called after the preview has closed.
@@ -69,12 +70,13 @@ final class HistoryPreview: NSObject, NSWindowDelegate {
         focusContent()
     }
 
-    static func contentView(for content: ClipboardHistory.Content, size: NSSize) -> NSView {
+    static func contentView(for content: ClipboardHistory.Content, size: NSSize,
+                            onDesktopPin: ((CGImage) -> Void)? = nil) -> NSView {
         let root = PaperlightSurface(frame: NSRect(origin: .zero, size: size))
         switch content {
         case .image(let data, _):
             if let image = NSImage(data: data)?.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-                return HistoryImageEditor(image: image, size: size)
+                return HistoryImageEditor(image: image, size: size, onDesktopPin: onDesktopPin)
             }
             let image = NSImageView(frame: root.bounds.insetBy(dx: 16, dy: 16))
             image.image = NSImage(data: data)
@@ -124,7 +126,13 @@ final class HistoryPreview: NSObject, NSWindowDelegate {
     private func display(_ entry: ClipboardHistory.Entry, animated: Bool) {
         guard let panel = window, let host else { return }
         entryID = entry.id
-        let content = Self.contentView(for: entry.content, size: host.bounds.size)
+        let pin: ((CGImage) -> Void)? = onDesktopPin.map { action in
+            { [weak self, id = entry.id] image in
+                self?.dismiss()
+                action(image, id)
+            }
+        }
+        let content = Self.contentView(for: entry.content, size: host.bounds.size, onDesktopPin: pin)
         content.frame = host.bounds
         content.autoresizingMask = [.width, .height]
         if animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {

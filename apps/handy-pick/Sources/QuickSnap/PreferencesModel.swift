@@ -17,6 +17,7 @@ import QuickSnapCore
     @Published var hoverEnabled: Bool { didSet { save(hoverEnabled, "hoverEnabled") } }
     @Published var hoverDelay: Int { didSet { save(hoverDelay, "hoverDelay") } }
     @Published var appearance: String { didSet { save(appearance, "appearance") } }
+    @Published var desktopPinsEnabled: Bool { didSet { save(desktopPinsEnabled, "desktopPinsEnabled") } }
     @Published private(set) var accessibility = false
     @Published private(set) var screenRecording = false
     @Published private(set) var storesLocally = false
@@ -43,6 +44,7 @@ import QuickSnapCore
         hoverEnabled = defaults.bool(forKey: "hoverEnabled")
         hoverDelay = defaults.integer(forKey: "hoverDelay")
         appearance = defaults.string(forKey: "appearance") ?? "system"
+        desktopPinsEnabled = defaults.bool(forKey: "desktopPinsEnabled")
         paused = defaults.bool(forKey: "historyPaused")
         historyLimit = defaults.integer(forKey: "historyLimit")
         retentionDays = defaults.integer(forKey: "retentionDays")
