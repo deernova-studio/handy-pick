@@ -140,6 +140,15 @@ import OSLog
             self?.preferences.feedback(message, error: true)
             self?.shortcutFeedback.showHint(message)
         }
+        do {
+            try clipboard.restore(count: preferences.historyLimit, days: preferences.retentionDays)
+        } catch {
+            let alert = NSAlert(error: error)
+            alert.messageText = "无法读取剪贴板历史，原文件未改动"
+            alert.runModal()
+            NSApp.terminate(nil)
+            return
+        }
         clipboard.setPaused(preferences.paused)
         clipboard.start()
         applyPreferences()

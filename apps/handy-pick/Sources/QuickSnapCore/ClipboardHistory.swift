@@ -1,8 +1,8 @@
 import Foundation
 
-/// In-memory clipboard history. Pinned entries still count toward the byte limit.
+/// In-memory model. Only an explicit opt-in by the app enables persistence.
 public struct ClipboardHistory {
-    public enum Content: Equatable {
+    public enum Content: Equatable, Codable {
         case text(String)
         case image(Data, type: String)
 
@@ -14,7 +14,7 @@ public struct ClipboardHistory {
         }
     }
 
-    public struct Entry: Identifiable, Equatable {
+    public struct Entry: Identifiable, Equatable, Codable {
         public let id: UUID
         public let content: Content
         public fileprivate(set) var pinned: Bool
@@ -27,7 +27,8 @@ public struct ClipboardHistory {
     public private(set) var entries: [Entry] = []
     public private(set) var byteCount = 0
     public let maximumBytes: Int
-    public let maximumCount: Int
+    public private(set) var maximumCount: Int
+    public private(set) var retentionDays: Int = 0
 
     public init(maximumCount: Int = 60, maximumBytes: Int = 64 * 1024 * 1024) {
         self.maximumCount = max(0, maximumCount)
@@ -62,12 +63,19 @@ public struct ClipboardHistory {
         prune()
     }
 
-    private mutating func prune() {
+    public mutating func setLimits(count: Int, days: Int) {
+        maximumCount = max(0, count)
+        retentionDays = max(0, days)
+        prune()
+    }
+
+    @discardableResult public mutating func prune() -> Int {
         let before = entries.count
+        let cutoff = retentionDays == 0 ? Date.distantPast : Date().addingTimeInterval(-Double(retentionDays) * 86400)
         var remaining = maximumCount
         entries.removeAll { entry in
             guard !entry.pinned else { return false }
-            if remaining == 0 { return true }
+            if remaining == 0 || entry.lastCopiedAt < cutoff { return true }
             remaining -= 1
             return false
         }
@@ -75,6 +83,22 @@ public struct ClipboardHistory {
         while byteCount > maximumBytes, let last = entries.lastIndex(where: { !$0.pinned }) {
             byteCount -= entries.remove(at: last).content.byteCount
         }
+        return before - entries.count
+    }
+
+    public mutating func restore(_ saved: [Entry]) throws {
+        var seen = Set<UUID>()
+        var bytes = 0
+        for entry in saved {
+            let size = entry.content.byteCount
+            guard size > 0, size <= maximumBytes - bytes, entry.copyCount > 0,
+                  entry.copyCount < Int.max, seen.insert(entry.id).inserted else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            bytes += size
+        }
+        entries = saved
+        byteCount = bytes
     }
 
     public mutating func remove(_ id: UUID) {

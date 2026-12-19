@@ -247,7 +247,33 @@ struct PreferencesView: View {
     // MARK: 历史与隐私
 
     @ViewBuilder private var historyPane: some View {
-        caption("历史和固定项仅存于内存，退出后清空。普通记录最多 60 条，所有记录共用 64 MiB。")
+        PrefGroup {
+            PrefRow("保存方式", detail: model.storesLocally
+                    ? "保存为本机文件（未加密，不上传），包含固定记录"
+                    : "仅保存在内存，退出后清空，固定记录同样不保留") {
+                Picker("保存方式", selection: Binding(get: { model.storesLocally }, set: { model.setLocal($0) })) {
+                    Text("仅内存").tag(false)
+                    Text("保存到本机").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+            }
+        }
+        PrefGroup {
+            PrefRow("普通记录上限") {
+                Picker("普通记录上限", selection: Binding(get: { model.historyLimit }, set: { model.setLimit($0) })) {
+                    ForEach([20, 60, 100, 200], id: \.self) { Text("\($0)").tag($0) }
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+            }
+            rowLine
+            PrefRow("保留时长") {
+                Picker("保留时长", selection: Binding(get: { model.retentionDays }, set: { model.setDays($0) })) {
+                    ForEach([1, 7, 30, 0], id: \.self) { Text($0 == 0 ? "不限制" : "\($0) 天").tag($0) }
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+            }
+        }
+        caption("固定记录不受条数与时长限制，与普通记录共用 64 MB 容量。")
         PrefGroup {
             PrefRow("暂停记录", detail: "暂停时不记录新的复制内容，已有历史仍可使用") {
                 Toggle("暂停记录", isOn: Binding(get: { model.paused }, set: { model.setPaused($0) }))
