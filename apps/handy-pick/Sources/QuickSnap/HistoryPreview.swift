@@ -8,13 +8,31 @@ final class HistoryPreview: NSObject, NSWindowDelegate {
     var onDismiss: (() -> Void)?
     var onFocusChange: (() -> Void)?
     var onEditedImage: ((CGImage) -> Void)?
+    /// Looks up the latest entry when stepping, so no image data is kept here.
+    var resolve: ((UUID) -> ClipboardHistory.Entry?)?
+    /// Space or Esc: called after the preview has closed.
+    var onReturnToList: ((UUID) -> Void)?
+    /// Return: called after the preview has closed; `true` means Option was held.
+    var onSelect: ((UUID, Bool) -> Void)?
 
-    func show(_ entry: ClipboardHistory.Entry) {
-        dismiss()
-        entryID = entry.id
-        let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
-        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 900, height: 700)
-        let size = NSSize(width: min(720, visible.width-48), height: min(520, visible.height-64))
+    var pasteByDefault = false { didSet { updateStatus() } }
+    private var orderedIDs: [UUID] = []
+    private var host: NSView?
+    private var statusLabel: NSTextField?
+    private var imageEditor: HistoryImageEditor?
+    private static let footerHeight: CGFloat = 30
+
+    func show(_ entry: ClipboardHistory.Entry, orderedIDs: [UUID], screen: NSScreen?) {
+        self.orderedIDs = orderedIDs
+        if let panel = window {
+            // Reuse the open window: swap content in place and keep its frame.
+            display(entry, animated: true)
+            if !panel.isKeyWindow { panel.makeKeyAndOrderFront(nil) }
+            return
+        }
+        let target = screen ?? NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+        let visible = target?.visibleFrame ?? NSRect(x: 0, y: 0, width: 900, height: 700)
+        let size = NSSize(width: max(320, min(1040, visible.width - 80)), height: max(240, min(760, visible.height - 80)))
         let panel = PreviewPanel(contentRect: NSRect(origin: .zero, size: size),
                                  styleMask: [.titled, .closable, .resizable, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
@@ -25,19 +43,30 @@ final class HistoryPreview: NSObject, NSWindowDelegate {
         panel.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
         panel.minSize = NSSize(width: 320, height: 240)
         panel.delegate = self
-        panel.contentView = Self.contentView(for: entry.content, size: size)
-        if let content = panel.contentView as? HistoryImageEditor {
-            panel.minSize.width = max(panel.minSize.width, content.editor.toolbarContentWidth + 32)
-            content.editor.onComplete = { [weak self] image in
-                guard let self else { return }
-                self.dismiss()
-                if let image { self.onEditedImage?(image) }
-            }
-        }
-        panel.setFrameOrigin(NSPoint(x: visible.midX-panel.frame.width/2, y: visible.midY-panel.frame.height/2))
+        panel.keyHandler = { [weak self] event in self?.handleKey(event) ?? false }
+
+        let root = PaperlightSurface(frame: NSRect(origin: .zero, size: size))
+        let area = NSView(frame: NSRect(x: 0, y: 0, width: size.width, height: size.height - Self.footerHeight))
+        area.autoresizingMask = [.width, .height]
+        area.wantsLayer = true
+        let label = NSTextField(labelWithString: "")
+        label.frame = NSRect(x: 16, y: size.height - Self.footerHeight + 7, width: size.width - 32, height: 16)
+        label.autoresizingMask = [.width, .minYMargin]
+        label.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+        label.textColor = .secondaryLabelColor
+        label.alignment = .center
+        label.lineBreakMode = .byTruncatingTail
+        root.addSubview(area)
+        root.addSubview(label)
+        panel.contentView = root
+        host = area
+        statusLabel = label
+
+        panel.setFrameOrigin(NSPoint(x: visible.midX - panel.frame.width / 2, y: visible.midY - panel.frame.height / 2))
         window = panel
+        display(entry, animated: false)
         panel.makeKeyAndOrderFront(nil)
-        if let content = panel.contentView as? HistoryImageEditor { panel.makeFirstResponder(content.editor) }
+        focusContent()
     }
 
     static func contentView(for content: ClipboardHistory.Content, size: NSSize) -> NSView {
@@ -79,7 +108,8 @@ final class HistoryPreview: NSObject, NSWindowDelegate {
     }
 
     func retainOnly(_ ids: Set<UUID>) {
-        if let entryID, !ids.contains(entryID) { dismiss() }
+        orderedIDs.removeAll { !ids.contains($0) }
+        if let entryID, !ids.contains(entryID) { dismiss() } else { updateStatus() }
     }
 
     func dismiss() {
@@ -87,18 +117,144 @@ final class HistoryPreview: NSObject, NSWindowDelegate {
         panel.close()
     }
 
+    // MARK: Content
+
+    /// Swaps the previewed entry inside the existing window. Removing the old
+    /// editor from the window ends its OCR work (see SelectionView.viewWillMove).
+    private func display(_ entry: ClipboardHistory.Entry, animated: Bool) {
+        guard let panel = window, let host else { return }
+        entryID = entry.id
+        let content = Self.contentView(for: entry.content, size: host.bounds.size)
+        content.frame = host.bounds
+        content.autoresizingMask = [.width, .height]
+        if animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.16
+            fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            host.layer?.add(fade, forKey: "previewSwitch")
+        }
+        host.subviews.forEach { $0.removeFromSuperview() }
+        host.addSubview(content)
+
+        var minWidth: CGFloat = 320
+        imageEditor = content as? HistoryImageEditor
+        if let imageEditor {
+            minWidth = max(minWidth, imageEditor.editor.toolbarContentWidth + 32)
+            imageEditor.editor.onComplete = { [weak self] image in
+                guard let self else { return }
+                self.dismiss()
+                if let image { self.onEditedImage?(image) }
+            }
+        }
+        panel.minSize = NSSize(width: minWidth, height: 240)
+        if panel.frame.width < minWidth {
+            var frame = panel.frame
+            frame.origin.x -= (minWidth - frame.width) / 2
+            frame.size.width = minWidth
+            panel.setFrame(frame, display: true)
+        }
+        if panel.isVisible { focusContent() }
+        updateStatus()
+    }
+
+    private func focusContent() {
+        guard let panel = window else { return }
+        if let imageEditor {
+            panel.makeFirstResponder(imageEditor.editor)
+        } else {
+            let text = host?.subviews.first?.subviews.compactMap { ($0 as? NSScrollView)?.documentView }.first
+            panel.makeFirstResponder(text)
+        }
+    }
+
+    private func updateStatus() {
+        guard let entryID, let index = orderedIDs.firstIndex(of: entryID) else {
+            statusLabel?.stringValue = ""
+            return
+        }
+        let actions = pasteByDefault ? "↩ 粘贴　⌥↩ 复制" : "↩ 复制　⌥↩ 粘贴"
+        let arrows = orderedIDs.count > 1 ? "　←→ 切换" : ""
+        statusLabel?.stringValue = "\(index + 1) / \(orderedIDs.count)\(arrows)　空格 返回列表　\(actions)"
+    }
+
+    /// Moves to the nearest entry that still exists; stays put at either end.
+    private func step(_ delta: Int) {
+        guard let entryID, var index = orderedIDs.firstIndex(of: entryID) else { return }
+        index += delta
+        while orderedIDs.indices.contains(index) {
+            if let entry = resolve?(orderedIDs[index]) {
+                display(entry, animated: true)
+                return
+            }
+            index += delta
+        }
+    }
+
+    // MARK: Keyboard
+
+    /// Only sees key-downs sent to the preview window itself. Returns true when
+    /// the event was consumed; everything else continues to the first responder.
+    private func handleKey(_ event: NSEvent) -> Bool {
+        guard let panel = window, let id = entryID else { return false }
+        // Drawing, unfinished annotations and OCR selections keep their own keys.
+        if imageEditor?.editor.ownsPreviewKeys == true { return false }
+        if let text = panel.firstResponder as? NSTextView, text.isEditable || text.hasMarkedText() { return false }
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        switch event.keyCode {
+        case 49, 53:
+            guard flags.isEmpty else { return false }
+            if !event.isARepeat {
+                let returnToList = onReturnToList
+                dismiss()
+                returnToList?(id)
+            }
+            return true
+        case 36, 76:
+            guard flags.subtracting(.option).isEmpty else { return false }
+            if !event.isARepeat {
+                dismiss()
+                onSelect?(id, flags.contains(.option))
+            }
+            return true
+        case 123, 126:
+            guard flags.isEmpty else { return false }
+            step(-1)
+            return true
+        case 124, 125:
+            guard flags.isEmpty else { return false }
+            step(1)
+            return true
+        default:
+            return false
+        }
+    }
+
+    // MARK: NSWindowDelegate
+
     func windowDidBecomeKey(_ notification: Notification) { onFocusChange?() }
     func windowDidResignKey(_ notification: Notification) { onFocusChange?() }
 
     func windowWillClose(_ notification: Notification) {
         window?.contentView = nil
         window = nil; entryID = nil
+        host = nil; statusLabel = nil; imageEditor = nil
+        orderedIDs = []
+        onReturnToList = nil
         onDismiss?()
     }
 }
 
 private final class PreviewPanel: NSPanel {
+    /// Returns true to consume a key-down before the responder chain sees it.
+    var keyHandler: ((NSEvent) -> Bool)?
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     override func cancelOperation(_ sender: Any?) { close() }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, keyHandler?(event) == true { return }
+        super.sendEvent(event)
+    }
 }
