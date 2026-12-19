@@ -16,7 +16,7 @@ A lightweight macOS menu bar app that keeps everyday actions close at hand.
 - Hold Control and Option and press V twice to paste.
 - Hold Control and Option and press S twice to start a screenshot.
 
-Open the menu bar panel and click the gear to customize shortcuts or switch to single-press key combinations. Actions can share a shortcut and use the pointer context to choose between them.
+Press ⌥H or click the menu bar icon to open history. The gear opens Preferences. Record and try each shortcut individually, or share one shortcut across all three actions.
 
 ## Small app, useful extras
 

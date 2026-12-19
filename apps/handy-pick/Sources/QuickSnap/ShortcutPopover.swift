@@ -3,88 +3,36 @@ import ImageIO
 import QuickSnapCore
 
 final class ShortcutPopover: NSViewController {
-    var onRecord: ((ShortcutAction) -> Void)?
-    var onPermission: (() -> Void)?
+    var onPreferences: (() -> Void)?
     var onSelect: ((UUID) -> Void)?
     var onRemove: ((UUID) -> Void)?
     var onClear: (() -> Void)?
     var onPreview: ((UUID) -> Void)?
-    var onModeChange: ((ShortcutMode) -> Void)?
     var onSizeChange: ((NSSize) -> Void)?
-    var onSettingsCollapsed: (() -> Void)?
     private let historyLabel = NSTextField(labelWithString: "剪贴板")
     private let typeFilter = NSSegmentedControl()
     private let settingsButton = PaperlightButton(title: "", target: nil, action: nil)
-    private let settings = PaperlightSurface()
-    private var settingsExpanded = false
     private var availableHeight: CGFloat = .infinity
     private let panelWidth: CGFloat = 360
     private let compactWidth: CGFloat = 176
     private let horizontalInset: CGFloat = 16
     private let headerHeight: CGFloat = 48
-    private let settingsHeight: CGFloat = 152
     private var history: [ClipboardHistory.Entry] = []
     private var selectedType = 0
     private let scroll = NSScrollView()
-    private var recordingAction: ShortcutAction?
-    private let recordingButtons = ShortcutAction.allCases.map { _ in NSButton(title: "", target: nil, action: nil) }
-    private let modeButton = NSPopUpButton(frame: .zero, pullsDown: true)
     private let grid = FlippedHistoryView()
-    private var needsPermission = false
 
     override func loadView() {
         let root = PaperlightSurface(frame: NSRect(x: 0, y: 0, width: compactWidth, height: headerHeight))
         historyLabel.font = Paperlight.label
         historyLabel.textColor = Paperlight.secondary
         root.addSubview(historyLabel)
-        settingsButton.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "快捷键设置")
-        settingsButton.setButtonType(.pushOnPushOff)
-        settingsButton.setAccessibilityLabel("快捷键设置")
-        settingsButton.toolTip = "展开快捷键设置"
+        settingsButton.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "偏好设置")
+        settingsButton.setAccessibilityLabel("偏好设置")
+        settingsButton.toolTip = "打开偏好设置"
         settingsButton.isBordered = false
-        settingsButton.target = self; settingsButton.action = #selector(toggleSettings)
+        settingsButton.target = self; settingsButton.action = #selector(openPreferences)
         root.addSubview(settingsButton)
-        settings.isHidden = true
-        root.addSubview(settings)
-        let divider = PaperlightSurface(frame: NSRect(x: horizontalInset, y: 0, width: panelWidth - 2 * horizontalInset,
-                                                     height: Paperlight.hairline(root)))
-        divider.fill = Paperlight.line
-        settings.addSubview(divider)
-        let modeLabel = NSTextField(labelWithString: "触发方式")
-        modeLabel.font = Paperlight.body
-        modeLabel.textColor = Paperlight.secondary
-        modeLabel.frame = NSRect(x: 16, y: 13, width: 116, height: 24)
-        settings.addSubview(modeLabel)
-        // A pop-up aligns its selected row over the control. A pull-down opens
-        // below it; its hidden first item supplies the current mode's title.
-        modeButton.addItems(withTitles: ["触发方式", "双击", "组合键"])
-        modeButton.item(at: 0)?.isHidden = true
-        modeButton.preferredEdge = .minY
-        modeButton.font = Paperlight.label
-        modeButton.target = self; modeButton.action = #selector(selectTriggerMode)
-        modeButton.setAccessibilityLabel("触发方式")
-        modeButton.frame = modeButton.frame(forAlignmentRect: NSRect(x: 144, y: 12, width: 200, height: 24))
-        settings.addSubview(modeButton)
-        for action in ShortcutAction.allCases {
-            let y = 46 + CGFloat(action.rawValue) * 32
-            let label = NSTextField(labelWithString: action.title)
-            label.font = Paperlight.body
-            label.textColor = Paperlight.secondary
-            label.frame = NSRect(x: 16, y: y + 1, width: 116, height: 24)
-            settings.addSubview(label)
-
-            let button = recordingButtons[action.rawValue]
-            button.target = self
-            button.action = #selector(record(_:))
-            button.tag = action.rawValue
-            button.font = Paperlight.label
-            button.controlSize = .regular
-            button.isBordered = true
-            button.bezelStyle = .rounded
-            button.frame = button.frame(forAlignmentRect: NSRect(x: 144, y: y, width: 200, height: 24))
-            button.setAccessibilityLabel("录入\(action.title)快捷键")
-            settings.addSubview(button)
-        }
         scroll.scrollerStyle = .overlay
         scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true
         scroll.documentView = grid; root.addSubview(scroll)
@@ -109,20 +57,7 @@ final class ShortcutPopover: NSViewController {
         updateHistory([])
     }
 
-    @objc private func toggleSettings() { setSettingsExpanded(!settingsExpanded) }
-
-    func setSettingsExpanded(_ expanded: Bool) {
-        loadViewIfNeeded()
-        guard settingsExpanded != expanded else { return }
-        settingsExpanded = expanded
-        settingsButton.state = expanded ? .on : .off
-        settingsButton.toolTip = expanded ? "收起快捷键设置" : "展开快捷键设置"
-        if !expanded, let responder = view.window?.firstResponder as? NSView, responder.isDescendant(of: settings) {
-            view.window?.makeFirstResponder(settingsButton)
-        }
-        layoutSections()
-        if !expanded { onSettingsCollapsed?() }
-    }
+    @objc private func openPreferences() { onPreferences?() }
 
     func limitHeight(to height: CGFloat) {
         availableHeight = height
@@ -155,22 +90,6 @@ final class ShortcutPopover: NSViewController {
         return image
     }
 
-    func update(bindings: [ShortcutAction: ShortcutBinding], recording: ShortcutAction?, needsPermission: Bool, mode: ShortcutMode) {
-        loadViewIfNeeded()
-        self.needsPermission = needsPermission
-        recordingAction = recording
-        let prompt = mode == .chord ? "请按组合键…" : "请按新键…"
-        let hint = mode == .chord ? "按住修饰键，再按主键。按 Esc 取消。" : "录入后双击触发。按 Esc 取消。"
-        modeButton.item(at: 0)?.title = mode == .doublePress ? "双击" : "组合键"
-        modeButton.selectItem(at: mode == .doublePress ? 1 : 2)
-        modeButton.item(at: 1)?.state = mode == .doublePress ? .on : .off
-        modeButton.item(at: 2)?.state = mode == .chord ? .on : .off
-        for action in ShortcutAction.allCases {
-            let button = recordingButtons[action.rawValue]
-            button.title = needsPermission ? "授权…" : (recording == action ? prompt : bindings[action]?.displayName ?? "录入…")
-            button.toolTip = hint
-        }
-    }
     func updateHistory(_ entries: [ClipboardHistory.Entry]) {
         loadViewIfNeeded()
         history = entries
@@ -214,13 +133,12 @@ final class ShortcutPopover: NSViewController {
 
     private func layoutSections() {
         let contentHeight = grid.frame.height
-        let width = history.isEmpty && !settingsExpanded ? compactWidth : panelWidth
+        let width = history.isEmpty ? compactWidth : panelWidth
         settingsButton.frame = NSRect(x: width - horizontalInset - 24, y: 12, width: 24, height: 24)
         let titleRight = history.isEmpty ? settingsButton.frame.minX : typeFilter.frame.minX
         historyLabel.frame = NSRect(x: horizontalInset, y: 16, width: titleRight - horizontalInset - 8, height: 20)
-        let settingsSpace = settingsExpanded ? settingsHeight : 0
         let spacing: CGFloat = contentHeight > 0 ? 12 : 0
-        let viewport = min(contentHeight, 352, max(0, availableHeight - headerHeight - spacing - settingsSpace))
+        let viewport = min(contentHeight, 352, max(0, availableHeight - headerHeight - spacing))
         let previousY = scroll.contentView.bounds.origin.y
         scroll.frame = NSRect(x: horizontalInset, y: headerHeight, width: panelWidth - 2 * horizontalInset, height: viewport)
         scroll.hasVerticalScroller = contentHeight > viewport
@@ -228,27 +146,14 @@ final class ShortcutPopover: NSViewController {
         scroll.reflectScrolledClipView(scroll.contentView)
         scroll.isHidden = viewport == 0
         let historyBottom = headerHeight + viewport + spacing
-        settings.frame = NSRect(x: 0, y: historyBottom, width: panelWidth, height: settingsHeight)
-        settings.isHidden = !settingsExpanded
-        let size = NSSize(width: width, height: historyBottom + settingsSpace)
+        let size = NSSize(width: width, height: historyBottom)
         if preferredContentSize != size {
             preferredContentSize = size
             onSizeChange?(size)
             view.setFrameSize(size)
         }
     }
-    func showRecordingHint(_ text: String) {
-        if let action = recordingAction { recordingButtons[action.rawValue].title = text }
-    }
     @objc private func clearHistory() { onClear?() }
-    @objc private func record(_ sender: NSButton) {
-        if needsPermission {
-            onPermission?()
-        } else if let action = ShortcutAction(rawValue: sender.tag) {
-            onRecord?(action)
-        }
-    }
-    @objc private func selectTriggerMode() { onModeChange?(modeButton.indexOfSelectedItem == 2 ? .chord : .doublePress) }
 }
 
 private final class FlippedHistoryView: NSView { override var isFlipped: Bool { true } }

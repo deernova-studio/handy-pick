@@ -1,8 +1,10 @@
 import AppKit
+import QuickSnapCore
 
 /// A nonactivating panel keeps the current app as the shortcut's target.
 final class ShortcutPanel: NSPanel {
-    var isRecording: (() -> Bool)?
+    var onVisibilityChange: (() -> Void)?
+    var toggleBinding: ShortcutBinding?
     private var anchorRect = NSRect.zero
     private var anchorVisibleFrame: NSRect?
     private var localMonitor: Any?
@@ -25,13 +27,10 @@ final class ShortcutPanel: NSPanel {
         title = AppIdentity.displayName
 
         editor.loadViewIfNeeded()
-        let background = PaperlightSurface(frame: NSRect(origin: .zero, size: editor.preferredContentSize))
-        background.fill = Paperlight.canvas; background.radius = 12
-        background.wantsLayer = true; background.layer?.cornerRadius = 12
-        background.layer?.masksToBounds = true
+        let background = PaperlightGlass(frame: NSRect(origin: .zero, size: editor.preferredContentSize), radius: 14)
         editor.view.frame = background.bounds
         editor.view.autoresizingMask = [.width, .height]
-        background.addSubview(editor.view)
+        background.content.addSubview(editor.view)
         contentView = background
         setContentSize(editor.preferredContentSize)
     }
@@ -55,6 +54,7 @@ final class ShortcutPanel: NSPanel {
         let x = min(max(anchorRect.midX - frame.width / 2, visible.minX + 6), visible.maxX - frame.width - 6)
         setFrameOrigin(NSPoint(x: x, y: anchorRect.minY - frame.height - 6))
         makeKeyAndOrderFront(nil)
+        onVisibilityChange?()
         installDismissalMonitors()
     }
 
@@ -62,7 +62,7 @@ final class ShortcutPanel: NSPanel {
         guard isVisible else { return }
         orderOut(nil)
         removeDismissalMonitors()
-        editor.setSettingsExpanded(false)
+        onVisibilityChange?()
     }
 
     private func installDismissalMonitors() {
@@ -70,7 +70,12 @@ final class ShortcutPanel: NSPanel {
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
             guard let self else { return event }
             if event.type == .keyDown {
-                if event.keyCode == 53, self.isRecording?() != true { self.dismiss(); return nil }
+                guard event.window === self else { return event }
+                if event.keyCode == 53 ||
+                    self.toggleBinding?.matchesKey(event.keyCode, flags: UInt64(event.modifierFlags.rawValue)) == true {
+                    self.dismiss()
+                    return nil
+                }
             } else { self.dismissIfOutside() }
             return event
         }

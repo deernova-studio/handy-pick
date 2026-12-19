@@ -46,19 +46,6 @@ struct ShortcutSettings {
         return bindings
     }
 
-    func save(_ binding: ShortcutBinding, for action: ShortcutAction, mode: ShortcutMode) -> Bool {
-        guard mode.accepts(binding) else { return false }
-        var bindings = bindings(for: mode)
-        bindings[action] = binding
-        // Save the other resolved defaults too, so editing one row doesn't move another.
-        for (action, value) in bindings {
-            if let data = try? JSONEncoder().encode(value) {
-                defaults.set(data, forKey: action.preferenceKey(for: mode))
-            }
-        }
-        return true
-    }
-
     private func savedBinding(for action: ShortcutAction, mode: ShortcutMode) -> ShortcutBinding? {
         if let data = defaults.data(forKey: action.preferenceKey(for: mode)),
            let binding = try? JSONDecoder().decode(ShortcutBinding.self, from: data), mode.accepts(binding) {
