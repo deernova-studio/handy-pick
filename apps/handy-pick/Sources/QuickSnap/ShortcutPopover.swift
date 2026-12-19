@@ -194,7 +194,10 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
     private var hoverID: UUID?
     private var pressedID: UUID?
     private var peekID: UUID?
-    private var peekManual = false
+    private var navigatingResults = false {
+        didSet { if oldValue != navigatingResults { updateHints() } }
+    }
+    private var spaceOpensPreview: Bool { query.isEmpty || navigatingResults }
     private var hoverTask: Task<Void, Never>?
     private var optionDown = false
     private var programmaticScroll = false
@@ -308,17 +311,34 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         updateSize()
     }
 
-    func prepareForDisplay() {
+    struct Position {
+        let query: String
+        let filter: Int
+        let offset: NSPoint
+    }
+
+    var position: Position {
+        Position(query: query, filter: filter, offset: scroll.contentView.bounds.origin)
+    }
+
+    var orderedIDs: [UUID] { visible.map(\.id) }
+
+    func prepareForDisplay(returningTo position: Position? = nil, selected id: UUID? = nil) {
         _ = view
-        query = ""
-        searchField.stringValue = ""
-        filter = 0
-        segmented.selectedSegment = 0
+        query = position?.query ?? ""
+        searchField.stringValue = query
+        filter = position?.filter ?? 0
+        segmented.selectedSegment = filter
+        navigatingResults = position != nil
         hoverID = nil
         optionDown = NSEvent.modifierFlags.contains(.option)
-        updateHints()
         reload(keepSelection: false)
-        doc.scroll(.zero)
+        view.layoutSubtreeIfNeeded()
+        doc.scroll(position?.offset ?? .zero)
+        if let id, let row = rows[id] {
+            select(id)
+            row.scrollToVisible(row.bounds)
+        }
     }
 
     func focusSearch() { view.window?.makeFirstResponder(searchField) }
@@ -336,6 +356,12 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         doc.subviews.forEach { $0.removeFromSuperview() }
         searchField.stringValue = ""
         query = ""
+    }
+
+    func mouseDown(at windowPoint: NSPoint) {
+        if searchField.bounds.contains(searchField.convert(windowPoint, from: nil)) {
+            navigatingResults = false
+        }
     }
 
     func handleKey(_ e: NSEvent) -> Bool {
@@ -367,16 +393,25 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         case 126 where mods.isEmpty: move(grid ? -3 : -1); return true
         case 124 where mods.isEmpty && grid && query.isEmpty: move(1); return true
         case 123 where mods.isEmpty && grid && query.isEmpty: move(-1); return true
+        case 123, 124:
+            navigatingResults = false
+            return false
         case 36, 76:
+            if mods == [.command] { return openPreview(e) }
             guard mods.subtracting(.option).isEmpty else { return false }
-            if let id = selectedID { onSelect?(id, mods.contains(.option)) }
+            if !e.isARepeat, let id = selectedID { onSelect?(id, mods.contains(.option)) }
             return true
-        case 49 where mods.isEmpty && query.isEmpty:
-            if peekID != nil { cancelPeek() } else if let id = selectedID { showPeek(id, manual: true) }
-            return true
+        case 49 where mods.isEmpty && spaceOpensPreview:
+            return openPreview(e)
         default:
             return false
         }
+    }
+
+    private func openPreview(_ event: NSEvent) -> Bool {
+        guard !event.isARepeat, let id = selectedID else { return true }
+        onPreview?(id)
+        return true
     }
 
     // MARK: 搜索与筛选
@@ -384,12 +419,14 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
     func controlTextDidChange(_ obj: Notification) {
         guard (obj.object as? NSSearchField) === searchField else { return }
         query = searchField.stringValue
+        navigatingResults = false
         reload(keepSelection: false)
     }
 
     private func setQuery(_ text: String) {
         searchField.stringValue = text
         query = text
+        navigatingResults = false
         reload(keepSelection: false)
     }
 
@@ -485,6 +522,7 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         doc.frame = NSRect(x: 0, y: 0, width: Metrics.width, height: visible.isEmpty ? 0 : contentHeight)
 
         countLabel.stringValue = "\(visible.count) 条"
+        updateHints()
         clearButton.isEnabled = entries.contains { !$0.pinned }
         emptyLabel.isHidden = !visible.isEmpty
         if visible.isEmpty {
@@ -508,7 +546,10 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
     private func updateHints() {
         guard isViewLoaded else { return }
         let action = pasteByDefault != optionDown ? "粘贴" : "复制"
-        hintLabel.stringValue = (paused ? "已暂停记录　" : "") + "↑↓ 选择　↩ \(action)　\(pinBinding.displayName) 固定　空格 预览"
+        let prefix = paused ? "已暂停记录　" : ""
+        let previewKey = spaceOpensPreview ? "空格" : "⌘↩"
+        hintLabel.stringValue = visible.isEmpty ? prefix + "Esc 返回" :
+            prefix + "↑↓ 选择　↩ \(action)　\(previewKey) 放大预览　\(pinBinding.displayName) 固定"
     }
 
     private func setOption(_ down: Bool) {
@@ -540,7 +581,8 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
             _ = row.scrollToVisible(row.bounds.insetBy(dx: 0, dy: -Metrics.inset))
             programmaticScroll = false
         }
-        if peekManual { showPeek(id, manual: true) } else { cancelPeek() }
+        navigatingResults = true
+        cancelPeek()
     }
 
     private func entryID(at point: NSPoint) -> UUID? {
@@ -554,7 +596,7 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         hoverTask?.cancel()
         hoverTask = nil
         guard let id else {
-            guard peekID != nil, !peekManual else { return }
+            guard peekID != nil else { return }
             // Ignore tiny gaps between adjacent rows. A new hover cancels this task.
             hoverTask = Task { @MainActor [weak self] in
                 do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
@@ -571,23 +613,22 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             guard let self, self.hoverID == id, self.selectedID == id,
                   (self.view.window as? ShortcutPanel)?.isPresented == true else { return }
-            self.showPeek(id, manual: false)
+            self.showPeek(id)
         }
     }
 
-    private func showPeek(_ id: UUID, manual: Bool) {
+    private func showPeek(_ id: UUID) {
         guard let entry = visible.first(where: { $0.id == id }), let row = rows[id], let window = view.window else { return }
         let rect = row.convert(row.bounds, to: nil).intersection(scroll.convert(scroll.bounds, to: nil))
         guard !rect.isEmpty, !rect.isNull else { cancelPeek(); return }
+        navigatingResults = true
         peekID = id
-        peekManual = manual
         onPeek?(entry, window.convertToScreen(rect))
     }
 
     private func cancelPeek(animated: Bool = true) {
         hoverTask?.cancel()
         hoverTask = nil
-        peekManual = false
         guard peekID != nil || !animated else { return }
         peekID = nil
         onHidePeek?(animated)

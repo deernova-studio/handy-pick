@@ -154,7 +154,7 @@ private final class PeekArrow: NSView {
         line([entry.source, details, entry.pinned ? "已固定" : nil].compactMap { $0 }.joined(separator: "  ·  "), y: 69, strong: true)
         line("首次复制    \(date(entry.firstCopiedAt))", y: 49)
         line("最近复制    \(date(entry.lastCopiedAt))", y: 30)
-        line("已复制 \(entry.copyCount) 次  ·  右键打开完整预览", y: 10)
+        line("已复制 \(entry.copyCount) 次  ·  按空格放大预览", y: 10)
 
         // Keep the arrow on the hovered row even when the card is clamped to a screen edge.
         let reach = 14 + arrowSize.height / 2

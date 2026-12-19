@@ -102,7 +102,7 @@ struct PreferencesView: View {
             }
         }
         PrefGroup {
-            PrefRow("悬停预览", detail: "在记录上停留时，于面板旁显示完整内容") {
+            PrefRow("悬停预览", detail: "停留时显示摘要，按空格放大预览") {
                 Toggle("悬停预览", isOn: $model.hoverEnabled)
                     .toggleStyle(.switch).controlSize(.small).labelsHidden()
             }

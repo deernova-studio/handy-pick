@@ -85,13 +85,24 @@ import OSLog
             self.copyRecent()
             self.inform("标注图片已复制")
         }
+        historyPreview.resolve = { [weak self] id in
+            self?.clipboard.history.entries.first { $0.id == id }
+        }
+        historyPreview.onSelect = { [weak self] id, inverse in self?.selectHistory(id, inverse: inverse) }
         panel.onPreview = { [weak self] id in
-            guard let self, let entry = self.clipboard.history.entries.first(where: { $0.id == id }) else { return }
+            guard let self, let entry = self.historyPreview.resolve?(id) else { return }
+            let position = self.panel.position
+            let ids = self.panel.orderedIDs
+            let screen = self.shortcutPanel.screen
             self.shortcutPanel.dismiss()
-            self.historyPreview.show(entry)
+            self.historyPreview.onReturnToList = { [weak self] selected in
+                guard let self, let button = self.status.button else { return }
+                self.shortcutPanel.show(below: button, returningTo: position, selected: selected)
+            }
+            self.historyPreview.show(entry, orderedIDs: ids, screen: screen)
             self.updateSuspension()
         }
-        panel.onSelect = { [weak self] id, inverse in self?.selectHistory(id, inverse: inverse) }
+        panel.onSelect = historyPreview.onSelect
         panel.onRemove = { [weak self] id in
             self?.clipboard.remove(id)
             HistoryThumbnail.clear()
@@ -141,6 +152,7 @@ import OSLog
 
     private func applyPreferences() {
         panel.pasteByDefault = preferences.pasteByDefault
+        historyPreview.pasteByDefault = preferences.pasteByDefault
         panel.hoverDelay = preferences.hoverEnabled ? Double(preferences.hoverDelay) / 1000 : nil
         panel.pinBinding = preferences.binding(.pin)
         panel.paused = preferences.paused

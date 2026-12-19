@@ -62,7 +62,7 @@ final class ShortcutPanel: NSPanel {
         }
     }
 
-    func show(below button: NSStatusBarButton) {
+    func show(below button: NSStatusBarButton, returningTo position: ShortcutPopover.Position? = nil, selected id: UUID? = nil) {
         guard let window = button.window else { return }
         // Cancels a fade-out in flight so a quick second click reopens at once.
         generation += 1
@@ -74,7 +74,7 @@ final class ShortcutPanel: NSPanel {
         let visible = screen?.visibleFrame ?? anchorRect
         anchorVisibleFrame = visible
         anchorTop = anchorRect.minY - 6
-        editor.prepareForDisplay()
+        editor.prepareForDisplay(returningTo: position, selected: id)
         editor.limitHeight(to: anchorRect.minY - visible.minY - 12)
         isClosing = false
         let x = min(max(anchorRect.midX - frame.width / 2, visible.minX + 6), visible.maxX - frame.width - 6)
@@ -152,7 +152,10 @@ final class ShortcutPanel: NSPanel {
                     self.dismiss(animated: true)
                     return nil
                 }
-            } else { self.dismissIfOutside() }
+            } else {
+                if event.window === self { self.editor.mouseDown(at: event.locationInWindow) }
+                self.dismissIfOutside()
+            }
             return event
         }
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
