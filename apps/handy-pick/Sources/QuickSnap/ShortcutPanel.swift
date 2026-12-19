@@ -1,17 +1,27 @@
 import AppKit
+import QuickSnapCore
 
 /// A nonactivating panel keeps the current app as the shortcut's target.
 final class ShortcutPanel: NSPanel {
-    var isRecording: (() -> Bool)?
+    var onVisibilityChange: (() -> Void)?
+    var toggleBinding: ShortcutBinding?
     private var anchorRect = NSRect.zero
     private var anchorVisibleFrame: NSRect?
+    private var anchorTop: CGFloat = 0
     private var localMonitor: Any?
     private var globalMonitor: Any?
     private var activationObserver: NSObjectProtocol?
     private let editor: ShortcutPopover
+    /// True while the panel fades out; it is already torn down functionally.
+    private var isClosing = false
+    private var generation = 0
 
-    override var canBecomeKey: Bool { true }
+    /// Use instead of `isVisible`: false as soon as a dismissal starts.
+    var isPresented: Bool { isVisible && !isClosing }
+
+    override var canBecomeKey: Bool { !isClosing }
     override var canBecomeMain: Bool { false }
+    private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     init(editor: ShortcutPopover) {
         self.editor = editor
@@ -21,56 +31,127 @@ final class ShortcutPanel: NSPanel {
         isOpaque = false; backgroundColor = .clear; hasShadow = true
         level = .popUpMenu; hidesOnDeactivate = false
         collectionBehavior = [.transient, .fullScreenAuxiliary, .moveToActiveSpace]
-        animationBehavior = .utilityWindow
+        animationBehavior = .none
         title = AppIdentity.displayName
 
         editor.loadViewIfNeeded()
-        let background = PaperlightSurface(frame: NSRect(origin: .zero, size: editor.preferredContentSize))
-        background.fill = Paperlight.canvas; background.radius = 12
-        background.wantsLayer = true; background.layer?.cornerRadius = 12
-        background.layer?.masksToBounds = true
+        let background = PaperlightGlass(frame: NSRect(origin: .zero, size: editor.preferredContentSize), radius: 14)
         editor.view.frame = background.bounds
         editor.view.autoresizingMask = [.width, .height]
-        background.addSubview(editor.view)
+        background.content.addSubview(editor.view)
         contentView = background
         setContentSize(editor.preferredContentSize)
     }
 
+    /// Keeps the top edge fixed; animates only while the panel is on screen.
     func resize(to size: NSSize) {
-        let top = frame.maxY
+        let top = isVisible ? anchorTop : frame.maxY
         var x = frame.midX - size.width / 2
         if isVisible, let visible = anchorVisibleFrame {
             x = min(max(anchorRect.midX - size.width / 2, visible.minX + 6), visible.maxX - size.width - 6)
         }
-        setFrame(NSRect(x: x, y: top-size.height, width: size.width, height: size.height), display: true, animate: false)
+        let target = NSRect(x: x, y: top - size.height, width: size.width, height: size.height)
+        guard isPresented, !reduceMotion, target != frame else {
+            setFrame(target, display: true, animate: false)
+            return
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.16
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            animator().setFrame(target, display: true)
+        }
     }
 
     func show(below button: NSStatusBarButton) {
         guard let window = button.window else { return }
+        // Cancels a fade-out in flight so a quick second click reopens at once.
+        generation += 1
+        ignoresMouseEvents = false
+        let wasVisible = isVisible
+
         anchorRect = window.convertToScreen(button.convert(button.bounds, to: nil))
         let screen = window.screen ?? NSScreen.main
         let visible = screen?.visibleFrame ?? anchorRect
         anchorVisibleFrame = visible
+        anchorTop = anchorRect.minY - 6
+        editor.prepareForDisplay()
         editor.limitHeight(to: anchorRect.minY - visible.minY - 12)
+        isClosing = false
         let x = min(max(anchorRect.midX - frame.width / 2, visible.minX + 6), visible.maxX - frame.width - 6)
-        setFrameOrigin(NSPoint(x: x, y: anchorRect.minY - frame.height - 6))
+        let target = NSRect(x: x, y: anchorTop - frame.height, width: frame.width, height: frame.height)
+        let reduce = reduceMotion
+        if !wasVisible {
+            alphaValue = reduce ? 1 : 0
+            setFrame(reduce ? target : target.offsetBy(dx: 0, dy: 5), display: false)
+        }
         makeKeyAndOrderFront(nil)
+        editor.focusSearch()
+        onVisibilityChange?()
         installDismissalMonitors()
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = reduce ? 0 : 0.16
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            animator().alphaValue = 1
+            animator().setFrame(target, display: true)
+        }
     }
 
-    func dismiss() {
+    /// Monitors, focus and the editor stop immediately; only the fade is deferred.
+    /// Pass `animated: false` (default) before copy, paste or opening another window.
+    func dismiss(animated: Bool = false) {
         guard isVisible else { return }
-        orderOut(nil)
+        if isClosing {
+            if !animated { finishDismiss() }
+            return
+        }
+        isClosing = true
         removeDismissalMonitors()
-        editor.setSettingsExpanded(false)
+        makeFirstResponder(nil)
+        ignoresMouseEvents = true
+        editor.willDismiss(animated: animated)
+        onVisibilityChange?()
+
+        generation += 1
+        let token = generation
+        guard animated, !reduceMotion else { finishDismiss(); return }
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.12
+            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            animator().alphaValue = 0
+        }, completionHandler: {
+            MainActor.assumeIsolated { [weak self] in
+                guard let self, self.generation == token, self.isClosing else { return }
+                self.finishDismiss()
+            }
+        })
+    }
+
+    private func finishDismiss() {
+        generation += 1
+        orderOut(nil)
+        editor.didDismiss()
+        alphaValue = 1
+        ignoresMouseEvents = false
+        isClosing = false
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if !isClosing { super.keyDown(with: event) }
     }
 
     private func installDismissalMonitors() {
         removeDismissalMonitors()
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown, .flagsChanged]) { [weak self] event in
             guard let self else { return event }
-            if event.type == .keyDown {
-                if event.keyCode == 53, self.isRecording?() != true { self.dismiss(); return nil }
+            if event.type == .keyDown || event.type == .flagsChanged {
+                guard event.window === self else { return event }
+                if let text = self.firstResponder as? NSTextView, text.hasMarkedText() { return event }
+                if self.editor.handleKey(event) { return nil }
+                if event.type == .keyDown, event.keyCode == 53 ||
+                    self.toggleBinding?.matchesKey(event.keyCode, flags: UInt64(event.modifierFlags.rawValue)) == true {
+                    self.dismiss(animated: true)
+                    return nil
+                }
             } else { self.dismissIfOutside() }
             return event
         }
@@ -79,13 +160,13 @@ final class ShortcutPanel: NSPanel {
         }
         activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
-        ) { [weak self] _ in self?.dismiss() }
+        ) { [weak self] _ in self?.dismiss(animated: true) }
     }
 
     private func dismissIfOutside() {
         let point = NSEvent.mouseLocation
         // Let the status button's own action toggle the panel, without reopening it.
-        if !frame.contains(point), !anchorRect.contains(point) { dismiss() }
+        if !frame.contains(point), !anchorRect.contains(point) { dismiss(animated: true) }
     }
 
     private func removeDismissalMonitors() {
