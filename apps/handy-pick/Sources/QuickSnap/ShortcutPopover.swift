@@ -162,6 +162,7 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
     var onRemove: ((UUID) -> Void)?
     var onPreview: ((UUID) -> Void)?
     var onDesktopPin: ((UUID) -> Void)?
+    var imageIndex: ImageTextIndex?
     var onClear: (() -> Void)?
     var onSizeChange: ((NSSize) -> Void)?
     var onPeek: ((ClipboardHistory.Entry, NSRect) -> Void)?
@@ -307,6 +308,17 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         if (viewIfLoaded?.window as? ShortcutPanel)?.isPresented == true { reload(keepSelection: true) }
     }
 
+    func imageIndexDidChange() {
+        guard !query.isEmpty, filter != 2, (viewIfLoaded?.window as? ShortcutPanel)?.isPresented == true else { return }
+        let words = searchWords
+        // Avoid rebuilding rows and dismissing the hover card for every unrelated image.
+        if entries.filter({ matches($0, words) }).map(\.id) == orderedIDs {
+            updateResultStatus()
+        } else {
+            reload(keepSelection: true)
+        }
+    }
+
     func limitHeight(to available: CGFloat) {
         heightLimit = max(Metrics.top + Metrics.bottom + 60, min(Metrics.maxHeight, available))
         updateSize()
@@ -431,7 +443,7 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         reload(keepSelection: false)
     }
 
-    private func tokens() -> [String] {
+    var searchWords: [String] {
         query.split(whereSeparator: { $0.isWhitespace }).map(String.init)
     }
 
@@ -447,18 +459,19 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         return tokens.allSatisfy { token in
             source.range(of: token, options: .caseInsensitive) != nil
                 || text?.range(of: token, options: .caseInsensitive) != nil
-                || (text == nil && "图片".contains(token))
+                || (text == nil && ("图片".contains(token) ||
+                    imageIndex?.lines(for: entry.id).contains(where: { $0.matches(token) }) == true))
         }
     }
 
     /// 单行显示：有搜索词时从命中位置附近截取。
-    private func displayText(_ text: String, _ tokens: [String]) -> String {
+    private func displayText(_ text: String, _ tokens: [String], context: Int = 12) -> String {
         var start = text.startIndex
         var lead = ""
         for token in tokens {
             guard let hit = text.range(of: token, options: .caseInsensitive) else { continue }
-            if text.distance(from: text.startIndex, to: hit.lowerBound) > 24 {
-                start = text.index(hit.lowerBound, offsetBy: -12)
+            if text.distance(from: text.startIndex, to: hit.lowerBound) > context * 2 {
+                start = text.index(hit.lowerBound, offsetBy: -context)
                 lead = "…"
             }
             break
@@ -483,7 +496,7 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         guard isViewLoaded else { return }
         cancelPeek()
         hoverID = nil
-        let words = tokens()
+        let words = searchWords
         let oldIndex = visible.firstIndex { $0.id == selectedID } ?? 0
         visible = entries.filter { matches($0, words) }
         if !keepSelection {
@@ -509,6 +522,11 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
                 title = size.isEmpty ? "图片" : "图片 \(size)"
                 height = 66
                 if grid, entry.source == nil, !size.isEmpty { sub = size }
+                if let hit = imageIndex?.matchingLines(for: entry.id, words: words).first {
+                    let snippet = displayText(hit.text, words, context: grid ? 1 : 4)
+                    if grid { sub = snippet }
+                    else { title = snippet; sub = "图片文字 · " + sub }
+                }
             }
             let frame = grid
                 ? NSRect(x: Metrics.inset + CGFloat(index % 3) * tileW, y: Metrics.inset + CGFloat(index / 3) * tileH, width: tileW, height: tileH)
@@ -522,15 +540,23 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         let contentHeight = grid ? Metrics.inset * 2 + CGFloat((visible.count + 2) / 3) * tileH : y + Metrics.inset - 1
         doc.frame = NSRect(x: 0, y: 0, width: Metrics.width, height: visible.isEmpty ? 0 : contentHeight)
 
-        countLabel.stringValue = "\(visible.count) 条"
+        updateResultStatus()
         updateHints()
         clearButton.isEnabled = entries.contains { !$0.pinned }
+        updateSize()
+    }
+
+    private func updateResultStatus() {
+        let pending = filter != 2 && !query.isEmpty && (imageIndex?.remaining ?? 0) > 0
+        countLabel.stringValue = (pending ? "识别中 · " : "") + "\(visible.count) 条"
         emptyLabel.isHidden = !visible.isEmpty
         if visible.isEmpty {
             let trimmed = query.trimmingCharacters(in: .whitespaces)
-            emptyLabel.stringValue = !trimmed.isEmpty ? "没有匹配“\(trimmed)”的记录" : filter == 3 ? "还没有固定的记录" : entries.isEmpty ? "暂无记录，复制的内容会出现在这里" : "这个分类下暂无记录"
+            if pending { emptyLabel.stringValue = "正在识别图片文字…" }
+            else if !trimmed.isEmpty { emptyLabel.stringValue = "没有匹配“\(trimmed)”的记录" }
+            else if filter == 3 { emptyLabel.stringValue = "还没有固定的记录" }
+            else { emptyLabel.stringValue = entries.isEmpty ? "暂无记录，复制的内容会出现在这里" : "这个分类下暂无记录" }
         }
-        updateSize()
     }
 
     private func updateSize() {

@@ -18,6 +18,10 @@ import QuickSnapCore
     @Published var hoverDelay: Int { didSet { save(hoverDelay, "hoverDelay") } }
     @Published var appearance: String { didSet { save(appearance, "appearance") } }
     @Published var desktopPinsEnabled: Bool { didSet { save(desktopPinsEnabled, "desktopPinsEnabled") } }
+    @Published var imageSearchEnabled: Bool { didSet { save(imageSearchEnabled, "imageSearchEnabled") } }
+    @Published private(set) var imagesRemaining = 0
+    @Published private(set) var imageFailures = 0
+    var onRetryImages: (() -> Void)?
     @Published private(set) var accessibility = false
     @Published private(set) var screenRecording = false
     @Published private(set) var storesLocally = false
@@ -45,6 +49,7 @@ import QuickSnapCore
         hoverDelay = defaults.integer(forKey: "hoverDelay")
         appearance = defaults.string(forKey: "appearance") ?? "system"
         desktopPinsEnabled = defaults.bool(forKey: "desktopPinsEnabled")
+        imageSearchEnabled = defaults.bool(forKey: "imageSearchEnabled")
         paused = defaults.bool(forKey: "historyPaused")
         historyLimit = defaults.integer(forKey: "historyLimit")
         retentionDays = defaults.integer(forKey: "retentionDays")
@@ -76,6 +81,11 @@ import QuickSnapCore
         storesLocally = clipboard.storesLocally
         count = entries.count
         pinnedCount = entries.filter(\.pinned).count
+    }
+
+    func updateImageSearch(_ index: ImageTextIndex) {
+        imagesRemaining = index.remaining
+        imageFailures = index.failedCount
     }
 
     private func confirm(_ title: String, _ detail: String, _ action: String, destructive: Bool = false) -> Bool {

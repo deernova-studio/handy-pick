@@ -301,6 +301,22 @@ struct PreferencesView: View {
         }
         caption("拖动移动，滚轮缩放，双击关闭。右键可选字、标注、调节透明度或开启鼠标穿透。在历史面板的齿轮菜单中可恢复交互、隐藏或显示全部。")
         caption("贴图仅在本次运行中显示。关闭此功能会收起并清除全部贴图，包括尚未确认的标注。")
+        PrefGroup {
+            PrefRow("图片文字搜索", detail: "在本机识别历史图片中的中英文，搜索时可用图片内的文字查找") {
+                Toggle("图片文字搜索", isOn: $model.imageSearchEnabled)
+                    .toggleStyle(.switch).controlSize(.small).labelsHidden()
+            }
+            if model.imageSearchEnabled {
+                rowLine
+                PrefRow(model.imagesRemaining > 0 ? "正在识别，还剩 \(model.imagesRemaining) 张" : "没有待识别的图片",
+                        detail: model.imageFailures == 0 ? "新图片会在后台自动识别" : "\(model.imageFailures) 张识别失败") {
+                    if model.imageFailures > 0 {
+                        Button("重试失败项") { model.onRetryImages?() }.controlSize(.small)
+                    }
+                }
+            }
+        }
+        caption("识别文字只保存在内存中，删除图片或关闭搜索时清除。开启搜索时会识别历史中已有的图片。")
     }
 
     // MARK: 通用小部件
