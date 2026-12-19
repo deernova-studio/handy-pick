@@ -19,6 +19,9 @@ import QuickSnapCore
     @Published var appearance: String { didSet { save(appearance, "appearance") } }
     @Published private(set) var accessibility = false
     @Published private(set) var screenRecording = false
+    @Published private(set) var storesLocally = false
+    @Published private(set) var historyLimit: Int
+    @Published private(set) var retentionDays: Int
     @Published private(set) var count = 0
     @Published private(set) var pinnedCount = 0
     @Published private(set) var paused: Bool
@@ -34,12 +37,15 @@ import QuickSnapCore
     init(clipboard: ClipboardMonitor, profile: ShortcutProfile) {
         self.clipboard = clipboard
         self.profile = profile
-        defaults.register(defaults: ["hoverEnabled": true, "hoverDelay": 350, "appearance": "system"])
+        defaults.register(defaults: ["hoverEnabled": true, "hoverDelay": 350, "appearance": "system",
+                                     "historyLimit": 60, "retentionDays": 0])
         pasteByDefault = defaults.bool(forKey: "pasteByDefault")
         hoverEnabled = defaults.bool(forKey: "hoverEnabled")
         hoverDelay = defaults.integer(forKey: "hoverDelay")
         appearance = defaults.string(forKey: "appearance") ?? "system"
         paused = defaults.bool(forKey: "historyPaused")
+        historyLimit = defaults.integer(forKey: "historyLimit")
+        retentionDays = defaults.integer(forKey: "retentionDays")
     }
 
     private func save(_ value: Any, _ key: String) {
@@ -65,6 +71,7 @@ import QuickSnapCore
     func finish() { stopListening(); onFinish?() }
 
     func updateHistory(_ entries: [ClipboardHistory.Entry]) {
+        storesLocally = clipboard.storesLocally
         count = entries.count
         pinnedCount = entries.filter(\.pinned).count
     }
@@ -80,11 +87,42 @@ import QuickSnapCore
         return accepted
     }
 
+    func setLocal(_ on: Bool) {
+        guard on != storesLocally else { return }
+        let accepted = on
+            ? confirm("在本机保存历史？", "当前 \(count) 条记录、固定项和后续复制的图文将以未加密文件保存在当前账户的应用支持目录。请留意敏感内容。", "保存到本机")
+            : confirm("切换为仅内存？", "将移除随取保存的本机历史文件。当前列表保留到退出，包括固定项。", "移除副本并切换", destructive: true)
+        guard accepted else { return }
+        do {
+            try clipboard.setLocal(on)
+            storesLocally = clipboard.storesLocally
+            feedback(on ? "本机历史已启用" : "本机历史文件已移除，退出后清空记录")
+        } catch {
+            feedback("保存方式未更改：\(error.localizedDescription)", error: true)
+        }
+    }
+
+    func setLimit(_ n: Int) { applyLimits(n, retentionDays) }
+    func setDays(_ n: Int) { applyLimits(historyLimit, n) }
+    private func applyLimits(_ limit: Int, _ days: Int) {
+        var proposed = clipboard.history
+        proposed.setLimits(count: limit, days: days)
+        let delta = count - proposed.entries.count
+        if delta > 0 && !confirm("应用新的保留规则？", "将移除 \(delta) 条过期或超出上限的记录。固定内容不受影响。",
+                                  "移除并应用", destructive: true) { return }
+        historyLimit = limit
+        retentionDays = days
+        defaults.set(limit, forKey: "historyLimit")
+        defaults.set(days, forKey: "retentionDays")
+        clipboard.setLimits(count: limit, days: days)
+        feedback("保留规则已更新")
+    }
+
     func togglePin(_ id: UUID) {
         var proposed = clipboard.history
         proposed.togglePin(id)
         if proposed.entries.count < count && !confirm("取消固定并应用保留规则？",
-            "受当前条数限制，一条未固定的记录将被移除。", "取消固定", destructive: true) { return }
+            "受当前时长或条数限制，一条未固定的记录将被移除。", "取消固定", destructive: true) { return }
         clipboard.togglePin(id)
     }
 
