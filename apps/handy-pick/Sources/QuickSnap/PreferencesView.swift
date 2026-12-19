@@ -7,13 +7,14 @@ struct PreferencesView: View {
     private var pane: Pane { model.pane }
 
     enum Pane: String, CaseIterable, Identifiable {
-        case general, keys, history
+        case general, keys, history, labs
         var id: String { rawValue }
         var title: String {
             switch self {
             case .general: return "通用"
             case .keys: return "快捷键"
             case .history: return "历史与隐私"
+            case .labs: return "实验室"
             }
         }
         var symbol: String {
@@ -21,6 +22,7 @@ struct PreferencesView: View {
             case .general: return "gearshape"
             case .keys: return "keyboard"
             case .history: return "clock.arrow.circlepath"
+            case .labs: return "flask"
             }
         }
     }
@@ -35,6 +37,7 @@ struct PreferencesView: View {
                     case .general: generalPane
                     case .keys: keysPane
                     case .history: historyPane
+                    case .labs: labsPane
                     }
                 }
                 .padding(.horizontal, 20)
@@ -259,6 +262,19 @@ struct PreferencesView: View {
             }
             .controlSize(.small)
         }
+    }
+
+    // MARK: 实验室
+
+    @ViewBuilder private var labsPane: some View {
+        PrefGroup {
+            PrefRow("桌面贴图", detail: "从截图工具栏、图片预览或历史记录右键菜单将图片悬浮在桌面上") {
+                Toggle("桌面贴图", isOn: $model.desktopPinsEnabled)
+                    .toggleStyle(.switch).controlSize(.small).labelsHidden()
+            }
+        }
+        caption("拖动移动，滚轮缩放，双击关闭。右键可选字、标注、调节透明度或开启鼠标穿透。在历史面板的齿轮菜单中可恢复交互、隐藏或显示全部。")
+        caption("贴图仅在本次运行中显示。关闭此功能会收起并清除全部贴图，包括尚未确认的标注。")
     }
 
     // MARK: 通用小部件
