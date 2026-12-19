@@ -50,10 +50,12 @@ final class ShortcutPanel: NSPanel {
         let screen = window.screen ?? NSScreen.main
         let visible = screen?.visibleFrame ?? anchorRect
         anchorVisibleFrame = visible
+        editor.prepareForDisplay()
         editor.limitHeight(to: anchorRect.minY - visible.minY - 12)
         let x = min(max(anchorRect.midX - frame.width / 2, visible.minX + 6), visible.maxX - frame.width - 6)
         setFrameOrigin(NSPoint(x: x, y: anchorRect.minY - frame.height - 6))
         makeKeyAndOrderFront(nil)
+        editor.focusSearch()
         onVisibilityChange?()
         installDismissalMonitors()
     }
@@ -62,16 +64,19 @@ final class ShortcutPanel: NSPanel {
         guard isVisible else { return }
         orderOut(nil)
         removeDismissalMonitors()
+        editor.didDismiss()
         onVisibilityChange?()
     }
 
     private func installDismissalMonitors() {
         removeDismissalMonitors()
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown, .flagsChanged]) { [weak self] event in
             guard let self else { return event }
-            if event.type == .keyDown {
+            if event.type == .keyDown || event.type == .flagsChanged {
                 guard event.window === self else { return event }
-                if event.keyCode == 53 ||
+                if let text = self.firstResponder as? NSTextView, text.hasMarkedText() { return event }
+                if self.editor.handleKey(event) { return nil }
+                if event.type == .keyDown, event.keyCode == 53 ||
                     self.toggleBinding?.matchesKey(event.keyCode, flags: UInt64(event.modifierFlags.rawValue)) == true {
                     self.dismiss()
                     return nil

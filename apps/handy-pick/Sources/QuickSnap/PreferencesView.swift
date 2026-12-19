@@ -7,18 +7,20 @@ struct PreferencesView: View {
     private var pane: Pane { model.pane }
 
     enum Pane: String, CaseIterable, Identifiable {
-        case general, keys
+        case general, keys, history
         var id: String { rawValue }
         var title: String {
             switch self {
             case .general: return "通用"
             case .keys: return "快捷键"
+            case .history: return "历史与隐私"
             }
         }
         var symbol: String {
             switch self {
             case .general: return "gearshape"
             case .keys: return "keyboard"
+            case .history: return "clock.arrow.circlepath"
             }
         }
     }
@@ -32,6 +34,7 @@ struct PreferencesView: View {
                     switch pane {
                     case .general: generalPane
                     case .keys: keysPane
+                    case .history: historyPane
                     }
                 }
                 .padding(.horizontal, 20)
@@ -90,6 +93,29 @@ struct PreferencesView: View {
 
     @ViewBuilder private var generalPane: some View {
         PrefGroup {
+            PrefRow("选取记录时", detail: "按住 ⌥ Option 点击或回车，临时使用另一种动作") {
+                Picker("选取记录时", selection: $model.pasteByDefault) {
+                    Text("仅复制").tag(false)
+                    Text("直接粘贴").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+            }
+        }
+        PrefGroup {
+            PrefRow("悬停预览", detail: "在记录上停留时，于面板旁显示完整内容") {
+                Toggle("悬停预览", isOn: $model.hoverEnabled)
+                    .toggleStyle(.switch).controlSize(.small).labelsHidden()
+            }
+            rowLine
+            PrefRow("预览延迟", dimmed: !model.hoverEnabled) {
+                Picker("预览延迟", selection: $model.hoverDelay) {
+                    ForEach([150, 350, 600], id: \.self) { Text("\($0) 毫秒").tag($0) }
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                .disabled(!model.hoverEnabled)
+            }
+        }
+        PrefGroup {
             PrefRow("外观") {
                 Picker("外观", selection: $model.appearance) {
                     Text("跟随系统").tag("system")
@@ -100,7 +126,7 @@ struct PreferencesView: View {
             }
         }
         PrefGroup {
-            PrefRow("辅助功能", detail: "全局快捷键需要此权限") {
+            PrefRow("辅助功能", detail: "全局快捷键与直接粘贴需要此权限") {
                 permission(model.accessibility) { model.requestAccess() }
             }
             rowLine
@@ -215,10 +241,40 @@ struct PreferencesView: View {
         return parts
     }
 
+    // MARK: 历史与隐私
+
+    @ViewBuilder private var historyPane: some View {
+        caption("历史和固定项仅存于内存，退出后清空。普通记录最多 60 条，所有记录共用 64 MiB。")
+        PrefGroup {
+            PrefRow("暂停记录", detail: "暂停时不记录新的复制内容，已有历史仍可使用") {
+                Toggle("暂停记录", isOn: Binding(get: { model.paused }, set: { model.setPaused($0) }))
+                    .toggleStyle(.switch).controlSize(.small).labelsHidden()
+            }
+            rowLine
+            PrefRow("当前历史", detail: "\(model.count) 条记录，其中 \(model.pinnedCount) 条已固定") {
+                Button("清空未固定") { model.clear(includingPinned: false) }
+                    .disabled(model.count <= model.pinnedCount)
+                Button("清空全部", role: .destructive) { model.clear(includingPinned: true) }
+                    .disabled(model.count == 0)
+            }
+            .controlSize(.small)
+        }
+    }
+
     // MARK: 通用小部件
 
     private var rowLine: some View {
         Divider().padding(.leading, 12)
+    }
+
+    private func caption(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 4)
+            .padding(.top, -4)
     }
 }
 

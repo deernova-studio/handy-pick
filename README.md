@@ -16,13 +16,13 @@ A lightweight macOS menu bar app that keeps everyday actions close at hand.
 - Hold Control and Option and press V twice to paste.
 - Hold Control and Option and press S twice to start a screenshot.
 
-Press ⌥H or click the menu bar icon to open history. The gear opens Preferences. Record and try each shortcut individually, or share one shortcut across all three actions.
+Press ⌥H or click the menu bar icon to open history. Choose Preferences from the gear menu to record and try shortcuts individually or share one across all three actions.
 
 ## Small app, useful extras
 
 - **Make screenshots clearer.** Resize the selection, draw lines and circles, or add text.
 - **Pick text from pictures.** Open a history image, select words, and copy. Text recognition stays on your Mac.
-- **Find what you just copied.** Browse image and text history, preview an item, and copy it again.
+- **Find what you copied.** Search by content or source app, pin frequent items and hover for a preview. Select to copy, or hold Option to paste.
 
 Lives quietly in your menu bar. No account needed. Clipboard history stays in memory and clears when the app quits.
 

@@ -4,6 +4,7 @@ import Combine
 import QuickSnapCore
 
 @MainActor final class PreferencesModel: ObservableObject {
+    private let clipboard: ClipboardMonitor
     private let defaults = UserDefaults.standard
     @Published var pane = PreferencesView.Pane.general
     var onGeneralChange: (() -> Void)?
@@ -12,9 +13,15 @@ import QuickSnapCore
     var onScreen: (() -> Void)?
     var onFinish: (() -> Void)?
 
+    @Published var pasteByDefault: Bool { didSet { save(pasteByDefault, "pasteByDefault") } }
+    @Published var hoverEnabled: Bool { didSet { save(hoverEnabled, "hoverEnabled") } }
+    @Published var hoverDelay: Int { didSet { save(hoverDelay, "hoverDelay") } }
     @Published var appearance: String { didSet { save(appearance, "appearance") } }
     @Published private(set) var accessibility = false
     @Published private(set) var screenRecording = false
+    @Published private(set) var count = 0
+    @Published private(set) var pinnedCount = 0
+    @Published private(set) var paused: Bool
     @Published private(set) var profile: ShortcutProfile
     @Published private(set) var message = "设置自动保存"
     @Published private(set) var isError = false
@@ -24,9 +31,15 @@ import QuickSnapCore
     private var modifierCandidate: UInt16?
     private var lastTest: (ShortcutBinding, TimeInterval)?
 
-    init(profile: ShortcutProfile) {
+    init(clipboard: ClipboardMonitor, profile: ShortcutProfile) {
+        self.clipboard = clipboard
         self.profile = profile
+        defaults.register(defaults: ["hoverEnabled": true, "hoverDelay": 350, "appearance": "system"])
+        pasteByDefault = defaults.bool(forKey: "pasteByDefault")
+        hoverEnabled = defaults.bool(forKey: "hoverEnabled")
+        hoverDelay = defaults.integer(forKey: "hoverDelay")
         appearance = defaults.string(forKey: "appearance") ?? "system"
+        paused = defaults.bool(forKey: "historyPaused")
     }
 
     private func save(_ value: Any, _ key: String) {
@@ -51,6 +64,11 @@ import QuickSnapCore
     func requestScreen() { stopListening(); onScreen?() }
     func finish() { stopListening(); onFinish?() }
 
+    func updateHistory(_ entries: [ClipboardHistory.Entry]) {
+        count = entries.count
+        pinnedCount = entries.filter(\.pinned).count
+    }
+
     private func confirm(_ title: String, _ detail: String, _ action: String, destructive: Bool = false) -> Bool {
         let alert = NSAlert()
         alert.messageText = title
@@ -60,6 +78,30 @@ import QuickSnapCore
         let accepted = alert.runModal() == .alertSecondButtonReturn
         if !accepted { feedback("已取消，原设置保持不变") }
         return accepted
+    }
+
+    func togglePin(_ id: UUID) {
+        var proposed = clipboard.history
+        proposed.togglePin(id)
+        if proposed.entries.count < count && !confirm("取消固定并应用保留规则？",
+            "受当前条数限制，一条未固定的记录将被移除。", "取消固定", destructive: true) { return }
+        clipboard.togglePin(id)
+    }
+
+    func clear(includingPinned: Bool) {
+        let n = includingPinned ? count : count - pinnedCount
+        let title = includingPinned ? "清空全部历史" : "清空未固定的记录"
+        guard n > 0, confirm(title + "？", "将移除 \(n) 条记录。系统剪贴板中的当前内容保持不变。",
+                             title, destructive: true) else { return }
+        clipboard.clear(includingPinned: includingPinned)
+        feedback("已清空 \(n) 条记录")
+    }
+
+    func setPaused(_ on: Bool) {
+        clipboard.setPaused(on)
+        paused = on
+        save(on, "historyPaused")
+        feedback(on ? "已暂停记录，已有历史仍可使用" : "已继续记录")
     }
 
     func binding(_ slot: KeySlot) -> ShortcutBinding { profile[slot].binding }

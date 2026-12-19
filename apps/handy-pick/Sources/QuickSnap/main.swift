@@ -20,8 +20,10 @@ import OSLog
     private var permissionTimer: Timer?
     private var lastPermissionsReady = false
     private var didRequestAccessibility = false
+    private let peek = HistoryPeek()
     private var preferences: PreferencesModel!
     private var preferencesWindow: PreferencesWindow!
+    private var historyTarget: pid_t?
     private var message = ""
     private let gestureLog = Logger(subsystem: Bundle.main.bundleIdentifier ?? "QuickSnap", category: "gesture")
 
@@ -34,7 +36,7 @@ import OSLog
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         do {
-            preferences = try PreferencesModel(profile: ShortcutProfile.load())
+            preferences = try PreferencesModel(clipboard: clipboard, profile: ShortcutProfile.load())
         } catch {
             let alert = NSAlert(error: error)
             alert.messageText = "无法读取快捷键设置，原设置未改动"
@@ -55,11 +57,20 @@ import OSLog
         status.button?.image = MenuBarIcon.make()
         status.button?.setAccessibilityLabel(AppIdentity.displayName)
         status.button?.target = self; status.button?.action = #selector(statusClicked)
-        status.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        status.button?.sendAction(on: [.leftMouseUp])
         shortcutPanel.onVisibilityChange = { [weak self] in self?.updateSuspension() }
-        panel.onPreferences = { [weak self] in self?.openPreferences() }
+        panel.onMenu = { [weak self] button in
+            self?.makeMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 4), in: button)
+        }
+        panel.onPeek = { [weak self] entry, row in
+            guard let self else { return }
+            self.peek.show(entry, at: row, nextTo: self.shortcutPanel)
+        }
+        panel.onHidePeek = { [weak self] in self?.peek.hide() }
+        panel.onPin = { [weak self] in self?.preferences.togglePin($0) }
         panel.onSizeChange = { [weak self] size in self?.shortcutPanel.resize(to: size) }
         clipboard.onChange = { [weak self] entries in
+            self?.preferences.updateHistory(entries)
             self?.panel.updateHistory(entries)
             self?.historyPreview.retainOnly(Set(entries.map(\.id)))
         }
@@ -80,12 +91,21 @@ import OSLog
             self.historyPreview.show(entry)
             self.updateSuspension()
         }
-        panel.onSelect = { [weak self] id in
-            guard let self else { return }
-            if self.clipboard.select(id) { self.shortcutPanel.dismiss(); self.shortcutFeedback.showCopied() }
+        panel.onSelect = { [weak self] id, inverse in self?.selectHistory(id, inverse: inverse) }
+        panel.onRemove = { [weak self] id in
+            self?.clipboard.remove(id)
+            HistoryThumbnail.clear()
         }
-        panel.onRemove = { [weak self] id in self?.clipboard.remove(id) }
-        panel.onClear = { [weak self] in self?.clipboard.clear() }
+        panel.onClear = { [weak self] in
+            self?.shortcutPanel.dismiss()
+            self?.preferences.clear(includingPinned: false)
+            HistoryThumbnail.clear()
+        }
+        clipboard.onError = { [weak self] message in
+            self?.preferences.feedback(message, error: true)
+            self?.shortcutFeedback.showHint(message)
+        }
+        clipboard.setPaused(preferences.paused)
         clipboard.start()
         applyPreferences()
         trigger.onToggleHistory = { [weak self] in self?.statusClicked() }
@@ -107,11 +127,6 @@ import OSLog
 
     @objc private func statusClicked() {
         reconcilePermissions()
-        if NSApp.currentEvent?.type == .rightMouseUp {
-            shortcutPanel.dismiss()
-            status.menu = makeMenu(); status.button?.performClick(nil); status.menu = nil
-            return
-        }
         if shortcutPanel.isVisible {
             shortcutPanel.dismiss()
             return
@@ -119,11 +134,16 @@ import OSLog
         cancelRouting()
         historyPreview.dismiss()
         guard let button = status.button else { return }
+        historyTarget = NSWorkspace.shared.frontmostApplication?.processIdentifier
         clipboard.poll()
         shortcutPanel.show(below: button)
     }
 
     private func applyPreferences() {
+        panel.pasteByDefault = preferences.pasteByDefault
+        panel.hoverDelay = preferences.hoverEnabled ? Double(preferences.hoverDelay) / 1000 : nil
+        panel.pinBinding = preferences.binding(.pin)
+        panel.paused = preferences.paused
         shortcutPanel.toggleBinding = preferences.binding(.panel)
         switch preferences.appearance {
         case "light": NSApp.appearance = NSAppearance(named: .aqua)
@@ -131,6 +151,32 @@ import OSLog
         default: NSApp.appearance = nil
         }
         refresh()
+    }
+
+    private func selectHistory(_ id: UUID, inverse: Bool) {
+        let paste = preferences.pasteByDefault != inverse
+        guard clipboard.select(id) else { shortcutFeedback.showHint("复制失败，记录可能已移除"); return }
+        let count = NSPasteboard.general.changeCount
+        shortcutPanel.dismiss()
+        guard paste else { shortcutFeedback.showCopied(); return }
+        guard permissionsReady else {
+            shortcutFeedback.showHint("已复制，直接粘贴需要辅助功能权限")
+            return
+        }
+        guard let pid = historyTarget, pid > 0, pid != ProcessInfo.processInfo.processIdentifier else {
+            shortcutFeedback.showHint("已复制，未找到粘贴目标")
+            return
+        }
+        // Give the non-activating panel's field editor time to relinquish focus.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.07) { [weak self] in
+            guard let self else { return }
+            guard !self.shortcutPanel.isVisible, !self.preferencesWindow.isKey,
+                  NSPasteboard.general.changeCount == count,
+                  self.performShortcut(.paste, target: pid) else {
+                self.shortcutFeedback.showHint("目标或剪贴板已变化，未粘贴")
+                return
+            }
+        }
     }
 
     private func refresh() {
@@ -193,10 +239,9 @@ import OSLog
     private func makeMenu() -> NSMenu {
         let menu = NSMenu()
         add("偏好设置…", #selector(openPreferences), to: menu)
-        add("开始截图", #selector(startFromMenu), to: menu)
-        let copy = add("复制最近截图", #selector(copyRecent), to: menu); copy.isEnabled = recentImage != nil
-        add("清空剪贴板记录", #selector(clearHistory), to: menu)
+        add(preferences.paused ? "继续记录" : "暂停记录", #selector(toggleHistory), to: menu)
         add(trigger.running ? "暂停快捷键" : "启用快捷键", #selector(toggle), to: menu)
+        if recentImage != nil { add("复制最近截图", #selector(copyRecent), to: menu) }
         if !permissionsReady { add("开启辅助功能权限…", #selector(requestAccessibilityPermission), to: menu) }
         if !CGPreflightScreenCaptureAccess() { add("开启屏幕录制权限…", #selector(requestScreenCapturePermission), to: menu) }
         menu.addItem(.separator()); add("退出 \(AppIdentity.displayName)", #selector(quit), to: menu)
@@ -211,14 +256,8 @@ import OSLog
         preferencesWindow.present()
     }
 
-    @objc private func clearHistory() { clipboard.clear() }
+    @objc private func toggleHistory() { preferences.setPaused(!preferences.paused) }
 
-    @objc private func startFromMenu() {
-        cancelRouting()
-        historyPreview.dismiss()
-        shortcutPanel.dismiss()
-        beginCapture(delay: .milliseconds(150))
-    }
     private func beginCapture(delay: Duration = .zero) {
         guard !capture.active, captureTask == nil else { return }
         guard CGPreflightScreenCaptureAccess() else {
@@ -364,7 +403,7 @@ import OSLog
         NSPasteboard.general.clearContents()
         guard NSPasteboard.general.setData(png, forType: .png) else { inform("复制失败，请重试"); return }
         if let tiff = recentImage.tiffRepresentation { NSPasteboard.general.setData(tiff, forType: .tiff) }
-        clipboard.poll()
+        clipboard.poll(source: AppIdentity.displayName)
         shortcutFeedback.showCopied()
     }
     private func postShortcut(key: CGKeyCode, to pid: pid_t) -> Bool {
@@ -410,7 +449,6 @@ import OSLog
         trigger.stop()
         historyPreview.dismiss()
         clipboard.stop()
-        clipboard.clear()
     }
 }
 

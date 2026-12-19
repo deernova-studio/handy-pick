@@ -2,7 +2,7 @@ import AppKit
 import QuickSnapCore
 
 enum KeySlot: String, Codable, CaseIterable, Identifiable {
-    case panel, copy, paste, capture
+    case panel, copy, paste, capture, pin
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -10,11 +10,12 @@ enum KeySlot: String, Codable, CaseIterable, Identifiable {
         case .copy: return "复制"
         case .paste: return "粘贴"
         case .capture: return "截图"
+        case .pin: return "固定 / 取消固定"
         }
     }
     var action: ShortcutAction? {
         switch self {
-        case .panel: return nil
+        case .panel, .pin: return nil
         case .copy: return .copy
         case .paste: return .paste
         case .capture: return .capture
@@ -32,7 +33,6 @@ struct ShortcutProfile: Codable {
     var copy = ShortcutSpec(binding: .mouse(2), mode: .doublePress)
     var paste = ShortcutSpec(binding: .key(9, (1 << 18) | (1 << 19)), mode: .doublePress)
     var capture = ShortcutSpec(binding: .key(1, (1 << 18) | (1 << 19)), mode: .doublePress)
-    // Reserve the pin binding in the saved profile for the history panel.
     var pin = ShortcutSpec(binding: .key(35, 1 << 19), mode: .chord)
     var shared = false
 
@@ -43,6 +43,7 @@ struct ShortcutProfile: Codable {
             case .copy: return copy
             case .paste: return shared ? copy : paste
             case .capture: return shared ? copy : capture
+            case .pin: return pin
             }
         }
         set {
@@ -51,6 +52,7 @@ struct ShortcutProfile: Codable {
             case .copy: copy = newValue
             case .paste: paste = newValue
             case .capture: capture = newValue
+            case .pin: pin = newValue
             }
         }
     }
@@ -93,6 +95,9 @@ struct ShortcutProfile: Codable {
         if slot.action == nil && spec.mode != .chord { return "请使用键盘组合键" }
         if case .key(let code, let mask) = binding {
             let flags = NSEvent.ModifierFlags(rawValue: UInt(mask))
+            if flags == [.option], [18, 19, 20, 21, 23, 22, 26, 28, 25].contains(code) {
+                return "⌥1 至 ⌥9 已用于快速选取记录"
+            }
             if (flags == [.command] && [0, 6, 7, 8, 9, 12, 13, 35, 37, 46, 49].contains(code)) ||
                 (flags == [.command, .shift] && [20, 21, 23].contains(code)) {
                 return "请避开系统或常用编辑快捷键 \(binding.displayName)"
