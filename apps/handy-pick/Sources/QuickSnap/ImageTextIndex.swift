@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import OSLog
 import QuickSnapCore
 import Vision
 import VisionKit
@@ -9,7 +10,7 @@ import VisionKit
 /// rebuilt from the history's original image data after a restart.
 @MainActor final class ImageTextIndex {
     /// One recognized line. `box` is Vision's normalized rect with a bottom-left origin.
-    struct Line: Sendable {
+    struct Line: Codable, Sendable {
         let text: String
         let box: CGRect
         private let searchable: String
@@ -35,15 +36,19 @@ import VisionKit
     var remaining: Int { queue.count + (isRunningCurrent ? 1 : 0) }
     var failedCount: Int { failed.count }
 
-    private enum Failure: Error {
+    private enum Failure: Error, Codable {
         case decode
-        case vision(Int)
+        case vision(String, Int)
+        case worker
+        case timeout
         case cancelled
 
         var message: String {
             switch self {
             case .decode: return "有一张历史图片无法解码，未能建立文字索引。"
-            case .vision(let code): return "图片文字识别失败（错误码 \(code)），可在实验室重试。"
+            case .worker: return "图片识别进程未能完成，可在实验室重试。"
+            case .timeout: return "图片识别超时，可在实验室重试。"
+            case .vision(_, let code): return "图片文字识别失败（错误码 \(code)），可在实验室重试。"
             case .cancelled: return "图片文字识别已取消。"
             }
         }
@@ -175,7 +180,7 @@ import VisionKit
         }
     }
 
-    private func finish(_ id: UUID, generation finished: Int, outcome: Result<[Line], Failure>) {
+    private func finish(_ id: UUID, generation finished: Int, outcome: Outcome) {
         running = nil
         if finished == generation {
             task = nil
@@ -194,10 +199,33 @@ import VisionKit
         startNext()
     }
 
-    /// Runs off the main actor. Decodes a bounded thumbnail and releases it when done;
-    /// an image without text is a normal result with no lines.
-    nonisolated private static func recognize(_ data: Data) async -> Result<[Line], Failure> {
+    private enum Outcome: Codable, Sendable {
+        case success([Line])
+        case failure(Failure)
+    }
+
+    nonisolated private static func recognize(_ data: Data) async -> Outcome {
         guard !Task.isCancelled else { return .failure(.cancelled) }
+        if ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 27 {
+            // A failed CRImageReader can poison all later requests in that process.
+            let first = await isolatedRequest(data)
+            guard case .failure(.vision("TextRecognition.CRImageReaderError", 1)) = first,
+                  !Task.isCancelled else { return first }
+            Logger(subsystem: "studio.deernova.quick-snap", category: "ocr")
+                .notice("CRImageReaderError 1: retrying once in a fresh process")
+            return await isolatedRequest(data)
+        }
+
+        let request = VNRecognizeTextRequest()
+        return await withTaskCancellationHandler {
+            readLines(data, using: request)
+        } onCancel: {
+            request.cancel()
+        }
+    }
+
+    // Decode one bounded thumbnail. A picture with no text is a valid result.
+    nonisolated private static func readLines(_ data: Data, using request: VNRecognizeTextRequest) -> Outcome {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -209,25 +237,82 @@ import VisionKit
         }
         if Task.isCancelled { return .failure(.cancelled) }
 
-        let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.recognitionLanguages = ["zh-Hans", "en-US"]
         // Avoid dictionary corrections to identifiers such as "WRF-Hydro".
         request.usesLanguageCorrection = false
         do {
-            try await withTaskCancellationHandler {
-                try Task.checkCancellation()
-                try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
-            } onCancel: {
-                request.cancel()
-            }
+            try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
         } catch {
-            return .failure(Task.isCancelled ? .cancelled : .vision((error as NSError).code))
+            let reason = error as NSError
+            return .failure(Task.isCancelled ? .cancelled : .vision(reason.domain, reason.code))
         }
         let lines = (request.results ?? []).compactMap { observation -> Line? in
             guard let best = observation.topCandidates(1).first else { return nil }
             return Line(text: best.string, box: observation.boundingBox)
         }
         return .success(lines)
+    }
+}
+
+// Run the same signed executable without constructing NSApplication or starting
+// clipboard monitoring. Each worker sees one image, with pipes in both directions.
+extension ImageTextIndex {
+    nonisolated static let workerArgument = "--recognize-history-image"
+    nonisolated private static let timedOut: Int32 = 124
+
+    nonisolated static func runWorker() -> Never {
+        // A stalled Vision call shouldn't block the serial queue indefinitely.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 30) { _exit(timedOut) }
+        do {
+            guard let data = try FileHandle.standardInput.readToEnd() else { exit(EXIT_FAILURE) }
+            let request = VNRecognizeTextRequest()
+            // Revision 3 can spend tens of seconds compiling on macOS 27.
+            // Revision 2 still supports Simplified Chinese and English in accurate mode.
+            request.revision = VNRecognizeTextRequestRevision2
+            let result = readLines(data, using: request)
+            let encoder = PropertyListEncoder()
+            encoder.outputFormat = .binary
+            try FileHandle.standardOutput.write(contentsOf: encoder.encode(result))
+            exit(EXIT_SUCCESS)
+        } catch {
+            exit(EXIT_FAILURE)
+        }
+    }
+
+    nonisolated private static func isolatedRequest(_ data: Data) async -> Outcome {
+        guard !Task.isCancelled else { return .failure(.cancelled) }
+        guard let executable = Bundle.main.executableURL else { return .failure(.worker) }
+        let child = Process()
+        let input = Pipe()
+        let output = Pipe()
+        child.executableURL = executable
+        child.arguments = [workerArgument]
+        child.standardInput = input
+        child.standardOutput = output
+        let writer = input.fileHandleForWriting
+        // A cancelled child can close its end while an image is being sent.
+        guard fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else { return .failure(.worker) }
+        do {
+            try child.run()
+            return try await withTaskCancellationHandler {
+                try writer.write(contentsOf: data)
+                try writer.close()
+                let response = try output.fileHandleForReading.readToEnd()
+                child.waitUntilExit()
+                guard !Task.isCancelled else { return .failure(.cancelled) }
+                if child.terminationStatus == timedOut { return .failure(.timeout) }
+                guard child.terminationStatus == 0, let response else { return .failure(.worker) }
+                return try PropertyListDecoder().decode(Outcome.self, from: response)
+            } onCancel: {
+                if child.isRunning { child.terminate() }
+            }
+        } catch {
+            if child.isRunning {
+                child.terminate()
+                child.waitUntilExit()
+            }
+            return .failure(Task.isCancelled ? .cancelled : .worker)
+        }
     }
 }

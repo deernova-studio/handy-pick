@@ -545,6 +545,10 @@ import OSLog
     }
 }
 
+if CommandLine.arguments.dropFirst().elementsEqual([ImageTextIndex.workerArgument]) {
+    ImageTextIndex.runWorker()
+}
+
 MainActor.assumeIsolated {
     let application = NSApplication.shared
     let delegate = AppDelegate()
