@@ -2,327 +2,719 @@ import AppKit
 import ImageIO
 import QuickSnapCore
 
-final class ShortcutPopover: NSViewController {
-    var onRecord: ((ShortcutAction) -> Void)?
-    var onPermission: (() -> Void)?
-    var onSelect: ((UUID) -> Void)?
+private enum Metrics {
+    static let width: CGFloat = 440
+    static let top: CGFloat = 80
+    static let bottom: CGFloat = 36
+    static let inset: CGFloat = 6
+    static let maxHeight: CGFloat = 650
+    static let emptyHeight: CGFloat = 120
+}
+
+private extension ClipboardHistory.Entry {
+    var textValue: String? {
+        if case .text(let string) = content { return string }
+        return nil
+    }
+}
+
+private final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+/// 历史区文档视图：统一接收鼠标事件，只响应真实的鼠标移动。
+private final class ListDocumentView: NSView {
+    var onHover: ((NSPoint?) -> Void)?
+    var onPress: ((NSPoint, NSEvent, Bool) -> Void)?
+    var onContext: ((NSPoint, NSEvent) -> Void)?
+
+    override var isFlipped: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach { removeTrackingArea($0) }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+
+    private func point(_ event: NSEvent) -> NSPoint { convert(event.locationInWindow, from: nil) }
+    override func mouseMoved(with event: NSEvent) { onHover?(point(event)) }
+    override func mouseExited(with event: NSEvent) { onHover?(nil) }
+    override func mouseDown(with event: NSEvent) { onPress?(point(event), event, true) }
+    override func mouseUp(with event: NSEvent) { onPress?(point(event), event, false) }
+    override func rightMouseDown(with event: NSEvent) { onContext?(point(event), event) }
+}
+
+/// 单条记录：列表行或图格。除图钉按钮外不拦截事件。
+private final class ItemView: NSView {
+    let entryID: UUID
+    let pinButton: NSButton
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let subLabel = NSTextField(labelWithString: "")
+    private let keyLabel = NSTextField(labelWithString: "")
+    private let icon = NSImageView()
+    private let pinned: Bool
+    private let grid: Bool
+    var isSelected = false { didSet { if oldValue != isSelected { refresh() } } }
+
+    override var isFlipped: Bool { true }
+
+    init(frame: NSRect, entry: ClipboardHistory.Entry, title: String, sub: String, key: String, grid: Bool, target: AnyObject, action: Selector) {
+        entryID = entry.id
+        pinned = entry.pinned
+        self.grid = grid
+        pinButton = NSButton(title: "", target: target, action: action)
+        pinButton.image = NSImage(systemSymbolName: entry.pinned ? "pin.fill" : "pin",
+                                  accessibilityDescription: entry.pinned ? "取消固定" : "固定")
+        super.init(frame: frame)
+
+        let w = frame.width, h = frame.height
+        let text = entry.textValue
+        var thumbFrame: NSRect?
+        if grid {
+            thumbFrame = NSRect(x: 5, y: 5, width: w - 10, height: h - 31)
+            subLabel.frame = NSRect(x: 7, y: h - 22, width: w - 46, height: 16)
+            keyLabel.frame = NSRect(x: w - 38, y: h - 22, width: 31, height: 16)
+            pinButton.frame = NSRect(x: w - 32, y: 10, width: 22, height: 22)
+            pinButton.wantsLayer = true
+            pinButton.layer?.cornerRadius = 6
+            pinButton.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.45).cgColor
+            pinButton.contentTintColor = .white
+            titleLabel.isHidden = true
+            icon.isHidden = true
+        } else {
+            var x: CGFloat = 34
+            icon.frame = NSRect(x: 9, y: (h - 16) / 2, width: 16, height: 16)
+            let isLink = text.map { $0.hasPrefix("http://") || $0.hasPrefix("https://") } ?? false
+            icon.image = NSImage(systemSymbolName: text == nil ? "photo" : isLink ? "link" : "text.alignleft", accessibilityDescription: nil)
+            icon.imageScaling = .scaleProportionallyDown
+            if text == nil {
+                thumbFrame = NSRect(x: x, y: 6, width: 112, height: h - 12)
+                x += 122
+            }
+            let labelWidth = w - x - 68
+            titleLabel.frame = NSRect(x: x, y: text == nil ? h / 2 - 18 : (h - 18) / 2, width: labelWidth, height: 18)
+            titleLabel.lineBreakMode = isLink ? .byTruncatingMiddle : .byTruncatingTail
+            subLabel.frame = NSRect(x: x, y: h / 2 + 1, width: labelWidth, height: 16)
+            subLabel.isHidden = text != nil
+            pinButton.frame = NSRect(x: w - 62, y: (h - 22) / 2, width: 22, height: 22)
+            keyLabel.frame = NSRect(x: w - 39, y: (h - 16) / 2, width: 31, height: 16)
+        }
+
+        titleLabel.stringValue = title
+        titleLabel.font = .systemFont(ofSize: 13)
+        subLabel.stringValue = sub
+        subLabel.font = .systemFont(ofSize: 11.5)
+        subLabel.lineBreakMode = .byTruncatingTail
+        keyLabel.stringValue = key
+        keyLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        keyLabel.alignment = .right
+        pinButton.isBordered = false
+        pinButton.refusesFirstResponder = true
+        pinButton.imageScaling = .scaleProportionallyDown
+        pinButton.toolTip = entry.pinned ? "取消固定" : "固定"
+
+        if let thumbFrame {
+            let thumb = NSView(frame: thumbFrame)
+            thumb.wantsLayer = true
+            thumb.layer?.contents = HistoryThumbnail.image(for: entry, maxPixel: 240)
+            thumb.layer?.contentsGravity = .resizeAspectFill
+            thumb.layer?.cornerRadius = 6
+            thumb.layer?.masksToBounds = true
+            thumb.layer?.borderWidth = 0.5
+            thumb.layer?.borderColor = NSColor.gray.withAlphaComponent(0.35).cgColor
+            addSubview(thumb)
+        }
+        [icon, titleLabel, subLabel, keyLabel, pinButton].forEach { addSubview($0) }
+        refresh()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) 未实现") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit === pinButton ? hit : nil
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard isSelected else { return }
+        NSColor.selectedContentBackgroundColor.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+    }
+
+    private func refresh() {
+        let dim: NSColor = isSelected ? NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.8) : .secondaryLabelColor
+        titleLabel.textColor = isSelected ? .alternateSelectedControlTextColor : .labelColor
+        subLabel.textColor = dim
+        keyLabel.textColor = isSelected ? dim : .tertiaryLabelColor
+        icon.contentTintColor = isSelected ? dim : .tertiaryLabelColor
+        if !grid { pinButton.contentTintColor = dim }
+        pinButton.isHidden = !(pinned || isSelected)
+        needsDisplay = true
+    }
+}
+
+@MainActor
+final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
+    var onMenu: ((NSButton) -> Void)?
+    var onSelect: ((UUID, Bool) -> Void)?
+    var onPin: ((UUID) -> Void)?
     var onRemove: ((UUID) -> Void)?
-    var onClear: (() -> Void)?
     var onPreview: ((UUID) -> Void)?
-    var onModeChange: ((ShortcutMode) -> Void)?
+    var onDesktopPin: ((UUID) -> Void)?
+    var imageIndex: ImageTextIndex?
+    var onClear: (() -> Void)?
     var onSizeChange: ((NSSize) -> Void)?
-    var onSettingsCollapsed: (() -> Void)?
-    private let historyLabel = NSTextField(labelWithString: "剪贴板")
-    private let typeFilter = NSSegmentedControl()
-    private let settingsButton = PaperlightButton(title: "", target: nil, action: nil)
-    private let settings = PaperlightSurface()
-    private var settingsExpanded = false
-    private var availableHeight: CGFloat = .infinity
-    private let panelWidth: CGFloat = 360
-    private let compactWidth: CGFloat = 176
-    private let horizontalInset: CGFloat = 16
-    private let headerHeight: CGFloat = 48
-    private let settingsHeight: CGFloat = 152
-    private var history: [ClipboardHistory.Entry] = []
-    private var selectedType = 0
+    var onPeek: ((ClipboardHistory.Entry, NSRect) -> Void)?
+    var onHidePeek: ((Bool) -> Void)?
+    var hoverDelay: TimeInterval? = 0.35 {
+        didSet { if hoverDelay == nil { cancelPeek() } }
+    }
+    var pasteByDefault = false { didSet { updateHints() } }
+    var pinBinding: ShortcutBinding = .key(35, 1 << 19) { didSet { updateHints() } }
+    var paused = false { didSet { updateHints() } }
+
+    private let searchField = NSSearchField()
+    private let gearButton = NSButton()
+    private let segmented = NSSegmentedControl()
+    private let countLabel = NSTextField(labelWithString: "")
     private let scroll = NSScrollView()
-    private var recordingAction: ShortcutAction?
-    private let recordingButtons = ShortcutAction.allCases.map { _ in NSButton(title: "", target: nil, action: nil) }
-    private let modeButton = NSPopUpButton(frame: .zero, pullsDown: true)
-    private let grid = FlippedHistoryView()
-    private var needsPermission = false
+    private let doc = ListDocumentView()
+    private let emptyLabel = NSTextField(labelWithString: "")
+    private let hintLabel = NSTextField(labelWithString: "")
+    private let clearButton = NSButton()
+    private let topLine = NSBox()
+    private let bottomLine = NSBox()
+
+    private var entries: [ClipboardHistory.Entry] = []
+    private var visible: [ClipboardHistory.Entry] = []
+    private var rows: [UUID: ItemView] = [:]
+    private var pixelSizes: [UUID: String] = [:]
+    private var query = ""
+    private var filter = 0
+    private var selectedID: UUID?
+    private var hoverID: UUID?
+    private var pressedID: UUID?
+    private var peekID: UUID?
+    private var navigatingResults = false {
+        didSet { if oldValue != navigatingResults { updateHints() } }
+    }
+    private var spaceOpensPreview: Bool { query.isEmpty || navigatingResults }
+    private var hoverTask: Task<Void, Never>?
+    private var optionDown = false
+    private var programmaticScroll = false
+    private var heightLimit = Metrics.maxHeight
+
+    init() { super.init(nibName: nil, bundle: nil) }
+    required init?(coder: NSCoder) { fatalError("init(coder:) 未实现") }
+
+    // MARK: 视图
 
     override func loadView() {
-        let root = PaperlightSurface(frame: NSRect(x: 0, y: 0, width: compactWidth, height: headerHeight))
-        historyLabel.font = Paperlight.label
-        historyLabel.textColor = Paperlight.secondary
-        root.addSubview(historyLabel)
-        settingsButton.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "快捷键设置")
-        settingsButton.setButtonType(.pushOnPushOff)
-        settingsButton.setAccessibilityLabel("快捷键设置")
-        settingsButton.toolTip = "展开快捷键设置"
-        settingsButton.isBordered = false
-        settingsButton.target = self; settingsButton.action = #selector(toggleSettings)
-        root.addSubview(settingsButton)
-        settings.isHidden = true
-        root.addSubview(settings)
-        let divider = PaperlightSurface(frame: NSRect(x: horizontalInset, y: 0, width: panelWidth - 2 * horizontalInset,
-                                                     height: Paperlight.hairline(root)))
-        divider.fill = Paperlight.line
-        settings.addSubview(divider)
-        let modeLabel = NSTextField(labelWithString: "触发方式")
-        modeLabel.font = Paperlight.body
-        modeLabel.textColor = Paperlight.secondary
-        modeLabel.frame = NSRect(x: 16, y: 13, width: 116, height: 24)
-        settings.addSubview(modeLabel)
-        // A pop-up aligns its selected row over the control. A pull-down opens
-        // below it; its hidden first item supplies the current mode's title.
-        modeButton.addItems(withTitles: ["触发方式", "双击", "组合键"])
-        modeButton.item(at: 0)?.isHidden = true
-        modeButton.preferredEdge = .minY
-        modeButton.font = Paperlight.label
-        modeButton.target = self; modeButton.action = #selector(selectTriggerMode)
-        modeButton.setAccessibilityLabel("触发方式")
-        modeButton.frame = modeButton.frame(forAlignmentRect: NSRect(x: 144, y: 12, width: 200, height: 24))
-        settings.addSubview(modeButton)
-        for action in ShortcutAction.allCases {
-            let y = 46 + CGFloat(action.rawValue) * 32
-            let label = NSTextField(labelWithString: action.title)
-            label.font = Paperlight.body
-            label.textColor = Paperlight.secondary
-            label.frame = NSRect(x: 16, y: y + 1, width: 116, height: 24)
-            settings.addSubview(label)
+        let root = FlippedView(frame: NSRect(x: 0, y: 0, width: Metrics.width, height: 420))
+        view = root
 
-            let button = recordingButtons[action.rawValue]
-            button.target = self
-            button.action = #selector(record(_:))
-            button.tag = action.rawValue
-            button.font = Paperlight.label
-            button.controlSize = .regular
-            button.isBordered = true
-            button.bezelStyle = .rounded
-            button.frame = button.frame(forAlignmentRect: NSRect(x: 144, y: y, width: 200, height: 24))
-            button.setAccessibilityLabel("录入\(action.title)快捷键")
-            settings.addSubview(button)
-        }
+        searchField.placeholderString = "搜索剪贴板…"
+        searchField.controlSize = .large
+        searchField.font = .systemFont(ofSize: 14)
+        searchField.focusRingType = .none
+        searchField.sendsSearchStringImmediately = true
+        searchField.delegate = self
+
+        gearButton.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "设置")
+        gearButton.isBordered = false
+        gearButton.contentTintColor = .secondaryLabelColor
+        gearButton.refusesFirstResponder = true
+        gearButton.toolTip = "设置"
+        gearButton.target = self
+        gearButton.action = #selector(menuTapped(_:))
+
+        segmented.segmentCount = 4
+        for (index, label) in ["全部", "图片", "文字"].enumerated() { segmented.setLabel(label, forSegment: index) }
+        segmented.setImage(NSImage(systemSymbolName: "pin", accessibilityDescription: "固定"), forSegment: 3)
+        segmented.setToolTip("固定", forSegment: 3)
+        segmented.trackingMode = .selectOne
+        segmented.selectedSegment = 0
+        segmented.refusesFirstResponder = true
+        segmented.target = self
+        segmented.action = #selector(filterChanged(_:))
+        segmented.sizeToFit()
+
+        countLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        countLabel.textColor = .tertiaryLabelColor
+        countLabel.alignment = .right
+        topLine.boxType = .separator
+        bottomLine.boxType = .separator
+
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
-        scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true
-        scroll.documentView = grid; root.addSubview(scroll)
-        typeFilter.identifier = NSUserInterfaceItemIdentifier("historyTypeFilter")
-        typeFilter.segmentCount = 3; typeFilter.trackingMode = .selectOne
-        typeFilter.segmentStyle = .rounded; typeFilter.controlSize = .regular
-        typeFilter.target = self; typeFilter.action = #selector(selectHistoryType(_:))
-        typeFilter.setAccessibilityLabel("剪贴板类型")
-        for (index, item) in [("square.grid.2x2", "全部"), ("photo", "图片"), ("text.alignleft", "文字")].enumerated() {
-            let image = Self.filterIcon(item.0, description: item.1)
-            typeFilter.setImage(image, forSegment: index)
-            typeFilter.setImageScaling(.scaleNone, forSegment: index)
-            typeFilter.setWidth(28, forSegment: index)
-            typeFilter.setToolTip(item.1, forSegment: index)
-        }
-        typeFilter.frame = typeFilter.frame(forAlignmentRect: NSRect(x: 208, y: 12, width: 104, height: 24))
-        root.addSubview(typeFilter)
-        let menu = NSMenu()
-        let clear = NSMenuItem(title: "清空记录", action: #selector(clearHistory), keyEquivalent: "")
-        clear.target = self; menu.addItem(clear); root.menu = menu; grid.menu = menu
-        view = root; preferredContentSize = root.frame.size
-        updateHistory([])
+        scroll.horizontalScrollElasticity = .none
+        scroll.documentView = doc
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(listScrolled), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+
+        doc.onHover = { [weak self] point in self?.hover(at: point) }
+        doc.onPress = { [weak self] point, event, down in self?.press(at: point, event: event, down: down) }
+        doc.onContext = { [weak self] point, event in self?.showContextMenu(at: point, event: event) }
+
+        emptyLabel.font = .systemFont(ofSize: 13)
+        emptyLabel.textColor = .secondaryLabelColor
+        emptyLabel.alignment = .center
+        emptyLabel.lineBreakMode = .byTruncatingMiddle
+        hintLabel.font = .systemFont(ofSize: 11.5)
+        hintLabel.textColor = .secondaryLabelColor
+        hintLabel.lineBreakMode = .byTruncatingTail
+
+        clearButton.title = "清空"
+        clearButton.isBordered = false
+        clearButton.font = .systemFont(ofSize: 12.5)
+        clearButton.contentTintColor = .secondaryLabelColor
+        clearButton.refusesFirstResponder = true
+        clearButton.toolTip = "清空未固定的记录"
+        clearButton.target = self
+        clearButton.action = #selector(clearTapped)
+
+        [searchField, gearButton, segmented, countLabel, topLine, scroll, emptyLabel, bottomLine, hintLabel, clearButton].forEach { root.addSubview($0) }
+        preferredContentSize = root.frame.size
+        updateHints()
+        reload(keepSelection: false)
     }
 
-    @objc private func toggleSettings() { setSettingsExpanded(!settingsExpanded) }
-
-    func setSettingsExpanded(_ expanded: Bool) {
-        loadViewIfNeeded()
-        guard settingsExpanded != expanded else { return }
-        settingsExpanded = expanded
-        settingsButton.state = expanded ? .on : .off
-        settingsButton.toolTip = expanded ? "收起快捷键设置" : "展开快捷键设置"
-        if !expanded, let responder = view.window?.firstResponder as? NSView, responder.isDescendant(of: settings) {
-            view.window?.makeFirstResponder(settingsButton)
-        }
-        layoutSections()
-        if !expanded { onSettingsCollapsed?() }
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        let w = view.bounds.width, h = view.bounds.height
+        let listHeight = max(0, h - Metrics.top - Metrics.bottom)
+        searchField.frame = NSRect(x: 10, y: 10, width: w - 54, height: 30)
+        gearButton.frame = NSRect(x: w - 38, y: 11, width: 28, height: 28)
+        segmented.frame = NSRect(x: 10, y: 47, width: segmented.frame.width, height: 24)
+        countLabel.frame = NSRect(x: w - 102, y: 51, width: 90, height: 16)
+        topLine.frame = NSRect(x: 0, y: Metrics.top - 1, width: w, height: 1)
+        scroll.frame = NSRect(x: 0, y: Metrics.top, width: w, height: listHeight)
+        emptyLabel.frame = NSRect(x: 24, y: Metrics.top + (listHeight - 18) / 2, width: w - 48, height: 18)
+        bottomLine.frame = NSRect(x: 0, y: h - Metrics.bottom, width: w, height: 1)
+        hintLabel.frame = NSRect(x: 13, y: h - Metrics.bottom + 10, width: w - 80, height: 16)
+        clearButton.frame = NSRect(x: w - 58, y: h - Metrics.bottom + 6, width: 50, height: 24)
     }
 
-    func limitHeight(to height: CGFloat) {
-        availableHeight = height
-        layoutSections()
-    }
+    // MARK: 公开接口
 
-    /// Freeze the symbol's geometry: the native segment still supplies its
-    /// selected background/tint, but cannot substitute a larger/heavier symbol.
-    private static func filterIcon(_ name: String, description: String) -> NSImage {
-        let symbol = NSImage(systemSymbolName: name, accessibilityDescription: description)!
-            .withSymbolConfiguration(.init(pointSize: 13, weight: .regular))!
-        let size = NSSize(width: 16, height: 16)
-        let image = NSImage(size: size)
-        let ratio = min(1, 14 / max(symbol.size.width, symbol.size.height))
-        let glyph = NSSize(width: symbol.size.width * ratio, height: symbol.size.height * ratio)
-        for scale in [1, 2, 3] {
-            let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil,
-                pixelsWide: 16 * scale, pixelsHigh: 16 * scale,
-                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-            let context = NSGraphicsContext(bitmapImageRep: bitmap)!
-            NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = context
-            context.cgContext.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
-            symbol.draw(in: NSRect(x: (16-glyph.width)/2, y: (16-glyph.height)/2,
-                                  width: glyph.width, height: glyph.height))
-            NSGraphicsContext.restoreGraphicsState()
-            bitmap.size = size; image.addRepresentation(bitmap)
-        }
-        image.isTemplate = true; image.accessibilityDescription = description
-        return image
-    }
-
-    func update(bindings: [ShortcutAction: ShortcutBinding], recording: ShortcutAction?, needsPermission: Bool, mode: ShortcutMode) {
-        loadViewIfNeeded()
-        self.needsPermission = needsPermission
-        recordingAction = recording
-        let prompt = mode == .chord ? "请按组合键…" : "请按新键…"
-        let hint = mode == .chord ? "按住修饰键，再按主键。按 Esc 取消。" : "录入后双击触发。按 Esc 取消。"
-        modeButton.item(at: 0)?.title = mode == .doublePress ? "双击" : "组合键"
-        modeButton.selectItem(at: mode == .doublePress ? 1 : 2)
-        modeButton.item(at: 1)?.state = mode == .doublePress ? .on : .off
-        modeButton.item(at: 2)?.state = mode == .chord ? .on : .off
-        for action in ShortcutAction.allCases {
-            let button = recordingButtons[action.rawValue]
-            button.title = needsPermission ? "授权…" : (recording == action ? prompt : bindings[action]?.displayName ?? "录入…")
-            button.toolTip = hint
-        }
-    }
     func updateHistory(_ entries: [ClipboardHistory.Entry]) {
-        loadViewIfNeeded()
-        history = entries
-        historyLabel.stringValue = entries.isEmpty ? "暂无剪贴板记录" : "剪贴板"
-        let imageCount = entries.filter { if case .image = $0.content { return true }; return false }.count
-        let counts = [entries.count, imageCount, entries.count-imageCount]
-        if counts[selectedType] == 0 { selectedType = 0 }
-        for index in 0..<3 { typeFilter.setEnabled(counts[index] > 0, forSegment: index) }
-        renderHistory()
+        self.entries = entries
+        let alive = Set(entries.map(\.id))
+        pixelSizes = pixelSizes.filter { alive.contains($0.key) }
+        if (viewIfLoaded?.window as? ShortcutPanel)?.isPresented == true { reload(keepSelection: true) }
     }
-    @objc private func selectHistoryType(_ sender: NSSegmentedControl) {
-        selectedType = sender.selectedSegment
-        scroll.contentView.scroll(to: .zero)
-        renderHistory()
-    }
-    private func renderHistory() {
-        typeFilter.selectedSegment = selectedType
-        let entries = history.filter {
-            switch $0.content {
-            case .image: return selectedType != 2
-            case .text: return selectedType != 1
-            }
-        }
-        grid.subviews.forEach { $0.removeFromSuperview() }
-        let rows = (entries.count + 2) / 3
-        let contentHeight = max(0, CGFloat(rows) * 120 - 8)
-        grid.frame = NSRect(x: 0, y: 0, width: panelWidth - 2 * horizontalInset, height: contentHeight)
-        typeFilter.isHidden = history.isEmpty
-        layoutSections()
-        for (index, entry) in entries.enumerated() {
-            let tile = HistoryTile(entry: entry)
-            let width: CGFloat = 104
-            tile.frame = NSRect(x: CGFloat(index % 3) * (width + 8), y: CGFloat(index / 3) * 120, width: width, height: 112)
-            tile.onSelect = { [weak self] in self?.onSelect?(entry.id) }
-            tile.onRemove = { [weak self] in self?.onRemove?(entry.id) }
-            tile.onClear = { [weak self] in self?.onClear?() }
-            tile.onPreview = { [weak self] in self?.onPreview?(entry.id) }
-            grid.addSubview(tile)
+
+    func imageIndexDidChange() {
+        guard !query.isEmpty, filter != 2, (viewIfLoaded?.window as? ShortcutPanel)?.isPresented == true else { return }
+        let words = searchWords
+        // Avoid rebuilding rows and dismissing the hover card for every unrelated image.
+        if entries.filter({ matches($0, words) }).map(\.id) == orderedIDs {
+            updateResultStatus()
+        } else {
+            reload(keepSelection: true)
         }
     }
 
-    private func layoutSections() {
-        let contentHeight = grid.frame.height
-        let width = history.isEmpty && !settingsExpanded ? compactWidth : panelWidth
-        settingsButton.frame = NSRect(x: width - horizontalInset - 24, y: 12, width: 24, height: 24)
-        let titleRight = history.isEmpty ? settingsButton.frame.minX : typeFilter.frame.minX
-        historyLabel.frame = NSRect(x: horizontalInset, y: 16, width: titleRight - horizontalInset - 8, height: 20)
-        let settingsSpace = settingsExpanded ? settingsHeight : 0
-        let spacing: CGFloat = contentHeight > 0 ? 12 : 0
-        let viewport = min(contentHeight, 352, max(0, availableHeight - headerHeight - spacing - settingsSpace))
-        let previousY = scroll.contentView.bounds.origin.y
-        scroll.frame = NSRect(x: horizontalInset, y: headerHeight, width: panelWidth - 2 * horizontalInset, height: viewport)
-        scroll.hasVerticalScroller = contentHeight > viewport
-        scroll.contentView.scroll(to: NSPoint(x: 0, y: min(previousY, max(0, contentHeight - viewport))))
-        scroll.reflectScrolledClipView(scroll.contentView)
-        scroll.isHidden = viewport == 0
-        let historyBottom = headerHeight + viewport + spacing
-        settings.frame = NSRect(x: 0, y: historyBottom, width: panelWidth, height: settingsHeight)
-        settings.isHidden = !settingsExpanded
-        let size = NSSize(width: width, height: historyBottom + settingsSpace)
+    func limitHeight(to available: CGFloat) {
+        heightLimit = max(Metrics.top + Metrics.bottom + 60, min(Metrics.maxHeight, available))
+        updateSize()
+    }
+
+    struct Position {
+        let query: String
+        let filter: Int
+        let offset: NSPoint
+    }
+
+    var position: Position {
+        Position(query: query, filter: filter, offset: scroll.contentView.bounds.origin)
+    }
+
+    var orderedIDs: [UUID] { visible.map(\.id) }
+
+    func prepareForDisplay(returningTo position: Position? = nil, selected id: UUID? = nil) {
+        _ = view
+        query = position?.query ?? ""
+        searchField.stringValue = query
+        filter = position?.filter ?? 0
+        segmented.selectedSegment = filter
+        navigatingResults = position != nil
+        hoverID = nil
+        optionDown = NSEvent.modifierFlags.contains(.option)
+        reload(keepSelection: false)
+        view.layoutSubtreeIfNeeded()
+        doc.scroll(position?.offset ?? .zero)
+        if let id, let row = rows[id] {
+            select(id)
+            row.scrollToVisible(row.bounds)
+        }
+    }
+
+    func focusSearch() { view.window?.makeFirstResponder(searchField) }
+
+    func willDismiss(animated: Bool) {
+        cancelPeek(animated: animated)
+        hoverID = nil
+        pressedID = nil
+    }
+
+    // Keep the rows intact until the window has finished fading out.
+    func didDismiss() {
+        visible.removeAll()
+        rows.removeAll()
+        doc.subviews.forEach { $0.removeFromSuperview() }
+        searchField.stringValue = ""
+        query = ""
+    }
+
+    func mouseDown(at windowPoint: NSPoint) {
+        if searchField.bounds.contains(searchField.convert(windowPoint, from: nil)) {
+            navigatingResults = false
+        }
+    }
+
+    func handleKey(_ e: NSEvent) -> Bool {
+        if e.type == .flagsChanged {
+            setOption(e.modifierFlags.contains(.option))
+            return false
+        }
+        guard e.type == .keyDown else { return false }
+        if let editor = searchField.currentEditor() as? NSTextView, editor.hasMarkedText() { return false }
+        let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
+        setOption(mods.contains(.option))
+
+        if pinBinding.matchesKey(e.keyCode, flags: UInt64(e.modifierFlags.rawValue)) {
+            if let id = selectedID { onPin?(id) }
+            return true
+        }
+        let digits: [UInt16: Int] = [18: 0, 19: 1, 20: 2, 21: 3, 23: 4, 22: 5, 26: 6, 28: 7, 25: 8]
+        if mods == [.option], let index = digits[e.keyCode] {
+            if index < visible.count { onSelect?(visible[index].id, false) }
+            return true
+        }
+        let grid = filter == 1
+        switch e.keyCode {
+        case 53:
+            if peekID != nil { cancelPeek(); return true }
+            if !query.isEmpty { setQuery(""); return true }
+            return false
+        case 125 where mods.isEmpty: move(grid ? 3 : 1); return true
+        case 126 where mods.isEmpty: move(grid ? -3 : -1); return true
+        case 124 where mods.isEmpty && grid && query.isEmpty: move(1); return true
+        case 123 where mods.isEmpty && grid && query.isEmpty: move(-1); return true
+        case 123, 124:
+            navigatingResults = false
+            return false
+        case 36, 76:
+            if mods == [.command] { return openPreview(e) }
+            guard mods.subtracting(.option).isEmpty else { return false }
+            if !e.isARepeat, let id = selectedID { onSelect?(id, mods.contains(.option)) }
+            return true
+        case 49 where mods.isEmpty && spaceOpensPreview:
+            return openPreview(e)
+        default:
+            return false
+        }
+    }
+
+    private func openPreview(_ event: NSEvent) -> Bool {
+        guard !event.isARepeat, let id = selectedID else { return true }
+        onPreview?(id)
+        return true
+    }
+
+    // MARK: 搜索与筛选
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard (obj.object as? NSSearchField) === searchField else { return }
+        query = searchField.stringValue
+        navigatingResults = false
+        reload(keepSelection: false)
+    }
+
+    private func setQuery(_ text: String) {
+        searchField.stringValue = text
+        query = text
+        navigatingResults = false
+        reload(keepSelection: false)
+    }
+
+    var searchWords: [String] {
+        query.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+    }
+
+    private func matches(_ entry: ClipboardHistory.Entry, _ tokens: [String]) -> Bool {
+        let text = entry.textValue
+        switch filter {
+        case 1: if text != nil { return false }
+        case 2: if text == nil { return false }
+        case 3: if !entry.pinned { return false }
+        default: break
+        }
+        let source = entry.source ?? ""
+        return tokens.allSatisfy { token in
+            source.range(of: token, options: .caseInsensitive) != nil
+                || text?.range(of: token, options: .caseInsensitive) != nil
+                || (text == nil && ("图片".contains(token) ||
+                    imageIndex?.lines(for: entry.id).contains(where: { $0.matches(token) }) == true))
+        }
+    }
+
+    /// 单行显示：有搜索词时从命中位置附近截取。
+    private func displayText(_ text: String, _ tokens: [String], context: Int = 12) -> String {
+        var start = text.startIndex
+        var lead = ""
+        for token in tokens {
+            guard let hit = text.range(of: token, options: .caseInsensitive) else { continue }
+            if text.distance(from: text.startIndex, to: hit.lowerBound) > context * 2 {
+                start = text.index(hit.lowerBound, offsetBy: -context)
+                lead = "…"
+            }
+            break
+        }
+        let piece = text[start...].prefix(240)
+        return lead + piece.split(whereSeparator: { $0.isNewline || $0 == "\t" }).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+    }
+
+    private func pixelSize(of entry: ClipboardHistory.Entry, _ data: Data) -> String {
+        if let cached = pixelSizes[entry.id] { return cached }
+        var result = ""
+        if let source = CGImageSourceCreateWithData(data as CFData, nil),
+           let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int {
+            result = "\(w) × \(h)"
+        }
+        pixelSizes[entry.id] = result
+        return result
+    }
+
+    private func reload(keepSelection: Bool) {
+        guard isViewLoaded else { return }
+        cancelPeek()
+        hoverID = nil
+        let words = searchWords
+        let oldIndex = visible.firstIndex { $0.id == selectedID } ?? 0
+        visible = entries.filter { matches($0, words) }
+        if !keepSelection {
+            selectedID = visible.first?.id
+        } else if !visible.contains(where: { $0.id == selectedID }) {
+            selectedID = visible.isEmpty ? nil : visible[min(oldIndex, visible.count - 1)].id
+        }
+
+        doc.subviews.forEach { $0.removeFromSuperview() }
+        rows.removeAll(keepingCapacity: true)
+        let grid = filter == 1
+        let contentWidth = Metrics.width - Metrics.inset * 2
+        let tileW = floor(contentWidth / 3), tileH = round(tileW * 0.62) + 26
+        var y = Metrics.inset
+        for (index, entry) in visible.enumerated() {
+            var title = "", sub = entry.source ?? "未知来源"
+            var height: CGFloat = 34
+            switch entry.content {
+            case .text(let text):
+                title = displayText(text, words)
+            case .image(let data, _):
+                let size = pixelSize(of: entry, data)
+                title = size.isEmpty ? "图片" : "图片 \(size)"
+                height = 66
+                if grid, entry.source == nil, !size.isEmpty { sub = size }
+                if let hit = imageIndex?.matchingLines(for: entry.id, words: words).first {
+                    let snippet = displayText(hit.text, words, context: grid ? 1 : 4)
+                    if grid { sub = snippet }
+                    else { title = snippet; sub = "图片文字 · " + sub }
+                }
+            }
+            let frame = grid
+                ? NSRect(x: Metrics.inset + CGFloat(index % 3) * tileW, y: Metrics.inset + CGFloat(index / 3) * tileH, width: tileW, height: tileH)
+                : NSRect(x: Metrics.inset, y: y, width: contentWidth, height: height)
+            let row = ItemView(frame: frame, entry: entry, title: title, sub: sub, key: index < 9 ? "⌥\(index + 1)" : "", grid: grid, target: self, action: #selector(pinTapped(_:)))
+            row.isSelected = entry.id == selectedID
+            doc.addSubview(row)
+            rows[entry.id] = row
+            y += height + 1
+        }
+        let contentHeight = grid ? Metrics.inset * 2 + CGFloat((visible.count + 2) / 3) * tileH : y + Metrics.inset - 1
+        doc.frame = NSRect(x: 0, y: 0, width: Metrics.width, height: visible.isEmpty ? 0 : contentHeight)
+
+        updateResultStatus()
+        updateHints()
+        clearButton.isEnabled = entries.contains { !$0.pinned }
+        updateSize()
+    }
+
+    private func updateResultStatus() {
+        let pending = filter != 2 && !query.isEmpty && (imageIndex?.remaining ?? 0) > 0
+        countLabel.stringValue = (pending ? "识别中 · " : "") + "\(visible.count) 条"
+        emptyLabel.isHidden = !visible.isEmpty
+        if visible.isEmpty {
+            let trimmed = query.trimmingCharacters(in: .whitespaces)
+            if pending { emptyLabel.stringValue = "正在识别图片文字…" }
+            else if !trimmed.isEmpty { emptyLabel.stringValue = "没有匹配“\(trimmed)”的记录" }
+            else if filter == 3 { emptyLabel.stringValue = "还没有固定的记录" }
+            else { emptyLabel.stringValue = entries.isEmpty ? "暂无记录，复制的内容会出现在这里" : "这个分类下暂无记录" }
+        }
+    }
+
+    private func updateSize() {
+        guard isViewLoaded else { return }
+        let listHeight = visible.isEmpty ? Metrics.emptyHeight : doc.frame.height
+        let size = NSSize(width: Metrics.width, height: min(heightLimit, Metrics.top + listHeight + Metrics.bottom))
         if preferredContentSize != size {
             preferredContentSize = size
             onSizeChange?(size)
-            view.setFrameSize(size)
         }
+        view.needsLayout = true
     }
-    func showRecordingHint(_ text: String) {
-        if let action = recordingAction { recordingButtons[action.rawValue].title = text }
+
+    private func updateHints() {
+        guard isViewLoaded else { return }
+        let action = pasteByDefault != optionDown ? "粘贴" : "复制"
+        let prefix = paused ? "已暂停记录　" : ""
+        let previewKey = spaceOpensPreview ? "空格" : "⌘↩"
+        hintLabel.stringValue = visible.isEmpty ? prefix + "Esc 返回" :
+            prefix + "↑↓ 选择　↩ \(action)　\(previewKey) 放大预览　\(pinBinding.displayName) 固定"
     }
-    @objc private func clearHistory() { onClear?() }
-    @objc private func record(_ sender: NSButton) {
-        if needsPermission {
-            onPermission?()
-        } else if let action = ShortcutAction(rawValue: sender.tag) {
-            onRecord?(action)
+
+    private func setOption(_ down: Bool) {
+        guard down != optionDown else { return }
+        optionDown = down
+        updateHints()
+    }
+
+    // MARK: 选中与悬停预览
+
+    private func select(_ id: UUID?) {
+        guard id != selectedID else { return }
+        if let old = selectedID { rows[old]?.isSelected = false }
+        selectedID = id
+        if let id { rows[id]?.isSelected = true }
+    }
+
+    private func move(_ delta: Int) {
+        guard !visible.isEmpty else { return }
+        let current = visible.firstIndex { $0.id == selectedID } ?? -1
+        let next = min(visible.count - 1, max(0, current < 0 ? 0 : current + delta))
+        let id = visible[next].id
+        hoverID = nil
+        hoverTask?.cancel()
+        hoverTask = nil
+        select(id)
+        if let row = rows[id] {
+            programmaticScroll = true
+            _ = row.scrollToVisible(row.bounds.insetBy(dx: 0, dy: -Metrics.inset))
+            programmaticScroll = false
         }
+        navigatingResults = true
+        cancelPeek()
     }
-    @objc private func selectTriggerMode() { onModeChange?(modeButton.indexOfSelectedItem == 2 ? .chord : .doublePress) }
-}
 
-private final class FlippedHistoryView: NSView { override var isFlipped: Bool { true } }
+    private func entryID(at point: NSPoint) -> UUID? {
+        rows.values.first { $0.frame.contains(point) }?.entryID
+    }
 
-final class HistoryTile: PaperlightButton {
-    var onSelect: (() -> Void)?
-    var onRemove: (() -> Void)?
-    var onClear: (() -> Void)?
-    var onPreview: (() -> Void)?
-    private let expandButton = PaperlightButton(title: "", target: nil, action: nil)
-    private let entry: ClipboardHistory.Entry
-    private var preview: NSImage?
-    init(entry: ClipboardHistory.Entry) {
-        self.entry = entry; super.init(frame: .zero)
-        isBordered = false; focusRingType = .none; title = ""; target = self; action = #selector(choose)
-        if case .image(let data, _) = entry.content {
-            // Downsample for thumbnails without keeping a full decoded image per tile.
-            if let source = CGImageSourceCreateWithData(data as CFData, nil),
-               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                 kCGImageSourceCreateThumbnailFromImageAlways: true,
-                 kCGImageSourceThumbnailMaxPixelSize: 240,
-                 kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary) {
-                preview = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+    private func hover(at point: NSPoint?) {
+        let id = point.flatMap { entryID(at: $0) }
+        guard id != hoverID else { return }
+        hoverID = id
+        hoverTask?.cancel()
+        hoverTask = nil
+        guard let id else {
+            guard peekID != nil else { return }
+            // Ignore tiny gaps between adjacent rows. A new hover cancels this task.
+            hoverTask = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
+                guard let self, self.hoverID == nil else { return }
+                self.cancelPeek()
             }
-            setAccessibilityLabel("复制图片")
-        } else { setAccessibilityLabel("复制文字记录") }
-        expandButton.image = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: "放大预览")
-        expandButton.setAccessibilityLabel("放大预览")
-        expandButton.toolTip = "放大预览"
-        expandButton.style = .secondary; expandButton.isBordered = false
-        expandButton.target = self; expandButton.action = #selector(expand)
-        expandButton.isHidden = true
-        addSubview(expandButton)
+            return
+        }
+        select(id)
+        guard let initialDelay = hoverDelay, peekID != id else { return }
+        // Leave the previous card on screen until the next row is stable.
+        let delay = peekID == nil ? initialDelay : min(initialDelay, 0.14)
+        hoverTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard let self, self.hoverID == id, self.selectedID == id,
+                  (self.view.window as? ShortcutPanel)?.isPresented == true else { return }
+            self.showPeek(id)
+        }
+    }
+
+    private func showPeek(_ id: UUID) {
+        guard let entry = visible.first(where: { $0.id == id }), let row = rows[id], let window = view.window else { return }
+        let rect = row.convert(row.bounds, to: nil).intersection(scroll.convert(scroll.bounds, to: nil))
+        guard !rect.isEmpty, !rect.isNull else { cancelPeek(); return }
+        navigatingResults = true
+        peekID = id
+        onPeek?(entry, window.convertToScreen(rect))
+    }
+
+    private func cancelPeek(animated: Bool = true) {
+        hoverTask?.cancel()
+        hoverTask = nil
+        guard peekID != nil || !animated else { return }
+        peekID = nil
+        onHidePeek?(animated)
+    }
+
+    @objc private func listScrolled() {
+        guard !programmaticScroll else { return }
+        hoverID = nil
+        cancelPeek()
+    }
+
+    // MARK: 点击与菜单
+
+    private func press(at point: NSPoint, event: NSEvent, down: Bool) {
+        let id = entryID(at: point)
+        if down {
+            pressedID = id
+            if let id { select(id) }
+        } else {
+            defer { pressedID = nil }
+            guard let id, id == pressedID else { return }
+            onSelect?(id, event.modifierFlags.contains(.option))
+        }
+    }
+
+    private func showContextMenu(at point: NSPoint, event: NSEvent) {
+        guard let id = entryID(at: point), let entry = visible.first(where: { $0.id == id }) else { return }
+        select(id)
+        cancelPeek()
         let menu = NSMenu()
-        for (title, selector) in [("放大预览", #selector(expand)), ("删除这条", #selector(removeEntry)), ("清空记录", #selector(clearEntries))] {
-            let item = NSMenuItem(title: title, action: selector, keyEquivalent: ""); item.target = self; menu.addItem(item)
+        var items: [(String, Selector)] = [
+            (entry.pinned ? "取消固定" : "固定", #selector(menuPin(_:))),
+            (entry.textValue == nil ? "打开预览（OCR 与标注）…" : "查看完整内容…", #selector(menuPreview(_:)))
+        ]
+        if entry.textValue == nil, onDesktopPin != nil {
+            items.append(("贴到桌面", #selector(menuDesktopPin(_:))))
         }
-        self.menu = menu
-    }
-    required init?(coder: NSCoder) { fatalError("Not supported") }
-    override func layout() {
-        super.layout()
-        expandButton.frame = NSRect(x: bounds.width-32, y: isFlipped ? 6 : bounds.height-32, width: 26, height: 26)
-    }
-    override func mouseEntered(with event: NSEvent) {
-        super.mouseEntered(with: event); expandButton.isHidden = false
-    }
-    override func mouseExited(with event: NSEvent) {
-        super.mouseExited(with: event); expandButton.isHidden = true
-    }
-    override func draw(_ dirtyRect: NSRect) {
-        let card = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8)
-        Paperlight.surface.setFill(); card.fill()
-        if isHighlighted { Paperlight.selected.setFill(); card.fill() }
-        (isHighlighted ? Paperlight.ink : (hovered ? Paperlight.controlLine : Paperlight.line)).setStroke()
-        card.lineWidth = isHighlighted ? 1 : Paperlight.hairline(self); card.stroke()
-        if window?.firstResponder === self { Paperlight.ink.setStroke(); card.lineWidth = 2; card.stroke() }
-        let contentRect = bounds.insetBy(dx: 12, dy: 12)
-        if case .image = entry.content {
-            if let preview {
-                let scale = min(contentRect.width / preview.size.width, contentRect.height / preview.size.height)
-                let size = NSSize(width: preview.size.width * scale, height: preview.size.height * scale)
-                preview.draw(in: NSRect(x: contentRect.midX-size.width/2, y: contentRect.midY-size.height/2, width: size.width, height: size.height))
-            }
-        } else if case .text(let text) = entry.content {
-            let paragraph = NSMutableParagraphStyle(); paragraph.lineBreakMode = .byWordWrapping
-            paragraph.minimumLineHeight = 18; paragraph.maximumLineHeight = 18
-            (String(text.prefix(300)) as NSString).draw(with: contentRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: [
-                .font: Paperlight.body, .foregroundColor: Paperlight.ink, .paragraphStyle: paragraph])
+        items.append(("删除", #selector(menuRemove(_:))))
+        for (index, item) in items.enumerated() {
+            if index == items.count - 1 { menu.addItem(.separator()) }
+            let menuItem = NSMenuItem(title: item.0, action: item.1, keyEquivalent: "")
+            menuItem.target = self
+            menuItem.representedObject = id
+            menu.addItem(menuItem)
         }
+        NSMenu.popUpContextMenu(menu, with: event, for: doc)
     }
 
-    @objc private func choose() { onSelect?() }
-    @objc private func expand() { onPreview?() }
-    @objc private func removeEntry() { onRemove?() }
-    @objc private func clearEntries() { onClear?() }
+    @objc private func menuPin(_ sender: NSMenuItem) { if let id = sender.representedObject as? UUID { onPin?(id) } }
+    @objc private func menuPreview(_ sender: NSMenuItem) { if let id = sender.representedObject as? UUID { onPreview?(id) } }
+    @objc private func menuDesktopPin(_ sender: NSMenuItem) { if let id = sender.representedObject as? UUID { onDesktopPin?(id) } }
+    @objc private func menuRemove(_ sender: NSMenuItem) { if let id = sender.representedObject as? UUID { onRemove?(id) } }
+    @objc private func pinTapped(_ sender: NSButton) { if let row = sender.superview as? ItemView { onPin?(row.entryID) } }
+    @objc private func menuTapped(_ sender: NSButton) { cancelPeek(); onMenu?(sender) }
+    @objc private func clearTapped() { cancelPeek(); onClear?() }
+
+    @objc private func filterChanged(_ sender: NSSegmentedControl) {
+        filter = max(0, sender.selectedSegment)
+        reload(keepSelection: false)
+        doc.scroll(.zero)
+    }
 }

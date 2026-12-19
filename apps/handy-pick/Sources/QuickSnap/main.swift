@@ -12,6 +12,8 @@ import OSLog
     private let shortcutFeedback = ShortcutFeedback()
     private let clipboard = ClipboardMonitor()
     private let historyPreview = HistoryPreview()
+    private let desktopPins = DesktopPins()
+    private let imageIndex = ImageTextIndex()
     private var recentImage: NSImage?
     private var routingTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
@@ -20,24 +22,13 @@ import OSLog
     private var permissionTimer: Timer?
     private var lastPermissionsReady = false
     private var didRequestAccessibility = false
-    private var recordingAction: ShortcutAction?
-    private let shortcutSettings = ShortcutSettings()
-    private var shortcutDescriptions: [String] {
-        let prefix = shortcutMode == .doublePress ? "双击" : "按下"
-        var described: [ShortcutBinding] = []
-        return ShortcutAction.allCases.compactMap { action in
-            guard let binding = trigger.bindings[action], !described.contains(binding) else { return nil }
-            described.append(binding)
-            let titles = ShortcutAction.allCases.filter { trigger.bindings[$0] == binding }.map(\.title)
-            return "\(prefix)\(binding.displayName) \(titles.joined(separator: " / "))"
-        }
-    }
+    private let peek = HistoryPeek()
+    private var preferences: PreferencesModel!
+    private var preferencesWindow: PreferencesWindow!
+    private var historyTarget: pid_t?
     private var message = ""
-    private let gestureLog = Logger(subsystem: "studio.deernova.quick-snap", category: "gesture")
-    private var shortcutMode: ShortcutMode {
-        get { ShortcutMode(rawValue: UserDefaults.standard.string(forKey: "shortcutMode") ?? "") ?? .doublePress }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: "shortcutMode") }
-    }
+    private let gestureLog = Logger(subsystem: Bundle.main.bundleIdentifier ?? "QuickSnap", category: "gesture")
+
     private var monitoringWanted: Bool {
         get { UserDefaults.standard.object(forKey: "monitoringEnabled") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "monitoringEnabled") }
@@ -46,23 +37,65 @@ import OSLog
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        do {
+            preferences = try PreferencesModel(clipboard: clipboard, profile: ShortcutProfile.load())
+        } catch {
+            let alert = NSAlert(error: error)
+            alert.messageText = "无法读取快捷键设置，原设置未改动"
+            alert.runModal()
+            NSApp.terminate(nil)
+            return
+        }
+        preferencesWindow = PreferencesWindow(model: preferences)
+        preferencesWindow.onFocusChange = { [weak self] in self?.updateSuspension() }
+        preferences.onAccess = { [weak self] in self?.requestAccessibilityPermission() }
+        preferences.onScreen = { [weak self] in self?.requestScreenCapturePermission() }
+        preferences.onGeneralChange = { [weak self] in self?.applyPreferences() }
+        preferences.onShortcutChange = { [weak self] in
+            self?.applyPreferences()
+            self?.startMonitoring()
+        }
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.image = MenuBarIcon.make()
         status.button?.setAccessibilityLabel(AppIdentity.displayName)
         status.button?.target = self; status.button?.action = #selector(statusClicked)
-        status.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        panel.onSettingsCollapsed = { [weak self] in
-            guard let self, self.recordingAction != nil else { return }
-            self.recordingAction = nil
-            self.trigger.cancelRecording()
-            self.refresh()
+        status.button?.sendAction(on: [.leftMouseUp])
+        shortcutPanel.onVisibilityChange = { [weak self] in self?.updateSuspension() }
+        panel.onMenu = { [weak self] button in
+            self?.makeMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 4), in: button)
         }
-        shortcutPanel.isRecording = { [weak self] in self?.trigger.recording ?? false }
-        trigger.onRecordingHint = { [weak self] in self?.panel.showRecordingHint($0) }
+        panel.onPeek = { [weak self] entry, row in
+            guard let self else { return }
+            self.imageIndex.prioritize(entry.id)
+            self.peek.show(entry, at: row, nextTo: self.shortcutPanel)
+        }
+        panel.onHidePeek = { [weak self] animated in self?.peek.hide(animated: animated) }
+        panel.onPin = { [weak self] in self?.preferences.togglePin($0) }
         panel.onSizeChange = { [weak self] size in self?.shortcutPanel.resize(to: size) }
+        panel.imageIndex = imageIndex
+        historyPreview.imageIndex = imageIndex
+        preferences.onRetryImages = { [weak self] in
+            self?.preferences.feedback("已将识别失败的图片加入重试队列")
+            self?.imageIndex.retryFailures()
+        }
+        imageIndex.onChange = { [weak self] in
+            guard let self else { return }
+            self.preferences.updateImageSearch(self.imageIndex)
+            self.panel.imageIndexDidChange()
+        }
+        imageIndex.onError = { [weak self] in self?.preferences.feedback($0, error: true) }
         clipboard.onChange = { [weak self] entries in
-            self?.panel.updateHistory(entries)
-            self?.historyPreview.retainOnly(Set(entries.map(\.id)))
+            guard let self else { return }
+            self.preferences.updateHistory(entries)
+            self.imageIndex.update(entries, enabled: self.preferences.imageSearchEnabled)
+            self.panel.updateHistory(entries)
+            let ids = Set(entries.map(\.id))
+            self.historyPreview.retainOnly(ids)
+            self.desktopPins.retainOnly(ids)
+        }
+        desktopPins.onFocusChange = { [weak self] in self?.updateSuspension() }
+        desktopPins.onCopy = { [weak self] image in
+            self?.copyImage(NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height)))
         }
         historyPreview.onDismiss = { [weak self] in
             guard let self else { return }
@@ -75,34 +108,53 @@ import OSLog
             self.copyRecent()
             self.inform("标注图片已复制")
         }
+        historyPreview.resolve = { [weak self] id in
+            self?.clipboard.history.entries.first { $0.id == id }
+        }
+        historyPreview.onSelect = { [weak self] id, inverse in self?.selectHistory(id, inverse: inverse) }
         panel.onPreview = { [weak self] id in
-            guard let self, let entry = self.clipboard.history.entries.first(where: { $0.id == id }) else { return }
+            guard let self, let entry = self.historyPreview.resolve?(id) else { return }
+            let position = self.panel.position
+            let ids = self.panel.orderedIDs
+            let words = self.panel.searchWords
+            let screen = self.shortcutPanel.screen
             self.shortcutPanel.dismiss()
-            self.historyPreview.show(entry)
+            self.historyPreview.onReturnToList = { [weak self] selected in
+                guard let self, let button = self.status.button else { return }
+                self.shortcutPanel.show(below: button, returningTo: position, selected: selected)
+            }
+            self.historyPreview.show(entry, orderedIDs: ids, screen: screen, searchWords: words)
             self.updateSuspension()
         }
-        panel.onSelect = { [weak self] id in
-            guard let self else { return }
-            if self.clipboard.select(id) { self.shortcutPanel.dismiss(); self.shortcutFeedback.showCopied() }
+        panel.onSelect = historyPreview.onSelect
+        panel.onRemove = { [weak self] id in
+            self?.clipboard.remove(id)
+            HistoryThumbnail.clear()
         }
-        panel.onRemove = { [weak self] id in self?.clipboard.remove(id) }
-        panel.onClear = { [weak self] in self?.clipboard.clear() }
+        panel.onClear = { [weak self] in
+            self?.shortcutPanel.dismiss()
+            self?.preferences.clear(includingPinned: false)
+            HistoryThumbnail.clear()
+        }
+        clipboard.onError = { [weak self] message in
+            self?.preferences.feedback(message, error: true)
+            self?.shortcutFeedback.showHint(message)
+        }
+        do {
+            try clipboard.restore(count: preferences.historyLimit, days: preferences.retentionDays)
+        } catch {
+            let alert = NSAlert(error: error)
+            alert.messageText = "无法读取剪贴板历史，原文件未改动"
+            alert.runModal()
+            NSApp.terminate(nil)
+            return
+        }
+        clipboard.setPaused(preferences.paused)
         clipboard.start()
-        panel.onRecord = { [weak self] action in self?.beginRecording(action) }
-        panel.onModeChange = { [weak self] mode in
-            guard let self else { return }
-            self.shortcutMode = mode
-            self.startMonitoring()
-        }
-        panel.onPermission = { [weak self] in self?.requestAccessibilityPermission() }
+        applyPreferences()
+        trigger.onToggleHistory = { [weak self] in self?.statusClicked() }
         trigger.onAction = { [weak self] invocation, pid in self?.handleShortcut(invocation, target: pid) }
         trigger.onInteraction = { [weak self] in self?.cancelRouting() }
-        trigger.onRecorded = { [weak self] value in
-            guard let self, let action = self.recordingAction else { return }
-            let saved = value.map { self.shortcutSettings.save($0, for: action, mode: self.shortcutMode) }
-            self.startMonitoring()
-            if let saved { self.inform(saved ? "已保存" : "快捷键无效，请重新录入") }
-        }
         startMonitoring()
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.reconcilePermissions() }
@@ -112,35 +164,79 @@ import OSLog
         RunLoop.main.add(timer, forMode: .common)
     }
 
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { false }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openPreferences()
+        return true
+    }
 
     @objc private func statusClicked() {
         reconcilePermissions()
-        if NSApp.currentEvent?.type == .rightMouseUp {
-            shortcutPanel.dismiss()
-            status.menu = makeMenu(); status.button?.performClick(nil); status.menu = nil
-        } else if shortcutPanel.isVisible {
-            shortcutPanel.dismiss()
-        } else {
-            showPopover()
+        if shortcutPanel.isPresented {
+            shortcutPanel.dismiss(animated: true)
+            return
         }
-    }
-
-    private func showPopover(settingsExpanded: Bool = false) {
         cancelRouting()
         historyPreview.dismiss()
         guard let button = status.button else { return }
+        historyTarget = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        clipboard.poll()
+        shortcutPanel.show(below: button)
+    }
+
+    private func applyPreferences() {
+        imageIndex.update(clipboard.history.entries, enabled: preferences.imageSearchEnabled)
+        if preferences.desktopPinsEnabled {
+            panel.onDesktopPin = { [weak self] id in self?.pinHistoryImage(id) }
+            historyPreview.onDesktopPin = { [weak self] image, id in self?.desktopPins.show(image, sourceID: id) }
+        } else {
+            panel.onDesktopPin = nil
+            historyPreview.onDesktopPin = nil
+            desktopPins.closeAll()
+        }
+        panel.pasteByDefault = preferences.pasteByDefault
+        historyPreview.pasteByDefault = preferences.pasteByDefault
+        panel.hoverDelay = preferences.hoverEnabled ? Double(preferences.hoverDelay) / 1000 : nil
+        panel.pinBinding = preferences.binding(.pin)
+        panel.paused = preferences.paused
+        shortcutPanel.toggleBinding = preferences.binding(.panel)
+        switch preferences.appearance {
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        default: NSApp.appearance = nil
+        }
         refresh()
-        panel.setSettingsExpanded(settingsExpanded)
-        if !shortcutPanel.isVisible { shortcutPanel.show(below: button) }
+    }
+
+    private func selectHistory(_ id: UUID, inverse: Bool) {
+        let paste = preferences.pasteByDefault != inverse
+        guard clipboard.select(id) else { shortcutFeedback.showHint("复制失败，记录可能已移除"); return }
+        let count = NSPasteboard.general.changeCount
+        shortcutPanel.dismiss()
+        guard paste else { shortcutFeedback.showCopied(); return }
+        guard permissionsReady else {
+            shortcutFeedback.showHint("已复制，直接粘贴需要辅助功能权限")
+            return
+        }
+        guard let pid = historyTarget, pid > 0, pid != ProcessInfo.processInfo.processIdentifier else {
+            shortcutFeedback.showHint("已复制，未找到粘贴目标")
+            return
+        }
+        // Give the non-activating panel's field editor time to relinquish focus.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.07) { [weak self] in
+            guard let self else { return }
+            guard !self.shortcutPanel.isPresented, !self.preferencesWindow.isKey,
+                  NSPasteboard.general.changeCount == count,
+                  self.performShortcut(.paste, target: pid) else {
+                self.shortcutFeedback.showHint("目标或剪贴板已变化，未粘贴")
+                return
+            }
+        }
     }
 
     private func refresh() {
-        let shortcuts = shortcutDescriptions.joined(separator: " · ")
-        status.button?.toolTip = "\(AppIdentity.displayName) · \(shortcuts)\n\(message)"
-        panel.update(bindings: trigger.bindings, recording: trigger.recording ? recordingAction : nil,
-                     needsPermission: !permissionsReady, mode: shortcutMode)
+        status.button?.toolTip = "\(AppIdentity.displayName) · \(preferences.binding(.panel).displayName) 打开历史\n\(message)"
     }
+
     private func inform(_ text: String) { message = text; refresh() }
     private func showShortcutHint(_ text: String, outcome: String) {
         recordGestureOutcome(outcome)
@@ -156,10 +252,12 @@ import OSLog
     }
 
     private func updateSuspension() {
-        trigger.suspended = capture.active || captureTask != nil || historyPreview.window?.isKeyWindow == true
+        trigger.suspended = capture.active || captureTask != nil || historyPreview.window?.isKeyWindow == true ||
+            desktopPins.isEditing || shortcutPanel.isPresented || preferencesWindow?.isKey == true
     }
 
     private func reconcilePermissions() {
+        if preferencesWindow.isVisible { preferences.refreshPermissions() }
         guard permissionsReady != lastPermissionsReady else { return }
         startMonitoring()
     }
@@ -177,45 +275,36 @@ import OSLog
     private func startMonitoring() {
         cancelRouting()
         cancelCapture()
-        recordingAction = nil
         trigger.stop()
-        trigger.mode = shortcutMode
-        trigger.bindings = shortcutSettings.bindings(for: shortcutMode)
+        trigger.profile = preferences.profile
         updateSuspension()
         lastPermissionsReady = permissionsReady
         guard lastPermissionsReady else { inform("需要辅助功能权限才能使用快捷键"); return }
         guard monitoringWanted else { inform("已暂停"); return }
-        inform(trigger.start(active: true) ? "已启用" : "快捷键监听启动失败")
-    }
-
-    private func beginRecording(_ action: ShortcutAction) {
-        guard permissionsReady else { requestAccessibilityPermission(); return }
-        cancelRouting()
-        recordingAction = action
-        if trigger.beginRecording() {
-            inform("录入后立即保存")
-        } else {
-            recordingAction = nil
-            inform("无法录入，请检查辅助功能权限")
-        }
+        inform(trigger.start() ? "已启用" : "快捷键监听启动失败")
     }
 
     @objc private func toggle() {
+        guard permissionsReady else { requestAccessibilityPermission(); return }
         monitoringWanted = !trigger.running
         startMonitoring()
     }
 
     private func makeMenu() -> NSMenu {
         let menu = NSMenu()
-        for description in shortcutDescriptions {
-            menu.addItem(withTitle: description, action: nil, keyEquivalent: "")
+        add("偏好设置…", #selector(openPreferences), to: menu)
+        if !desktopPins.isEmpty {
+            menu.addItem(.separator())
+            add(desktopPins.isHidden ? "显示全部贴图" : "隐藏全部贴图", #selector(togglePins), to: menu)
+            if desktopPins.hasClickThrough {
+                add("恢复贴图鼠标交互", #selector(restorePins), to: menu)
+            }
+            add("关闭全部贴图", #selector(closePins), to: menu)
+            menu.addItem(.separator())
         }
-        menu.addItem(.separator())
-        add("更换快捷键…", #selector(openRecorder), to: menu)
-        add("开始截图", #selector(startFromMenu), to: menu)
-        let copy = add("复制最近截图", #selector(copyRecent), to: menu); copy.isEnabled = recentImage != nil
-        add("清空剪贴板记录", #selector(clearHistory), to: menu)
-        add(trigger.running ? "暂停" : "启用", #selector(toggle), to: menu)
+        add(preferences.paused ? "继续记录" : "暂停记录", #selector(toggleHistory), to: menu)
+        add(trigger.running ? "暂停快捷键" : "启用快捷键", #selector(toggle), to: menu)
+        if recentImage != nil { add("复制最近截图", #selector(copyRecent), to: menu) }
         if !permissionsReady { add("开启辅助功能权限…", #selector(requestAccessibilityPermission), to: menu) }
         if !CGPreflightScreenCaptureAccess() { add("开启屏幕录制权限…", #selector(requestScreenCapturePermission), to: menu) }
         menu.addItem(.separator()); add("退出 \(AppIdentity.displayName)", #selector(quit), to: menu)
@@ -224,15 +313,29 @@ import OSLog
     @discardableResult private func add(_ title: String, _ action: Selector, to menu: NSMenu) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: ""); item.target = self; menu.addItem(item); return item
     }
-    @objc private func clearHistory() { clipboard.clear() }
-    @objc private func openRecorder() { DispatchQueue.main.async { self.showPopover(settingsExpanded: true) } }
-
-    @objc private func startFromMenu() {
-        cancelRouting()
-        historyPreview.dismiss()
+    @objc private func openPreferences() {
         shortcutPanel.dismiss()
-        beginCapture(delay: .milliseconds(150))
+        historyPreview.dismiss()
+        preferencesWindow.present()
     }
+
+    @objc private func toggleHistory() { preferences.setPaused(!preferences.paused) }
+
+    private func pinHistoryImage(_ id: UUID) {
+        guard preferences.desktopPinsEnabled, let entry = historyPreview.resolve?(id),
+              case .image(let data, _) = entry.content,
+              let image = NSImage(data: data)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            shortcutFeedback.showHint("无法打开这张图片")
+            return
+        }
+        shortcutPanel.dismiss()
+        desktopPins.show(image, sourceID: id)
+    }
+
+    @objc private func togglePins() { shortcutPanel.dismiss(); desktopPins.toggleHidden() }
+    @objc private func restorePins() { shortcutPanel.dismiss(); desktopPins.restoreInteraction() }
+    @objc private func closePins() { shortcutPanel.dismiss(); desktopPins.closeAll() }
+
     private func beginCapture(delay: Duration = .zero) {
         guard !capture.active, captureTask == nil else { return }
         guard CGPreflightScreenCaptureAccess() else {
@@ -261,13 +364,20 @@ import OSLog
                 let frames = try await capture.captureScreens()
                 try Task.checkCancellation()
                 guard generation == captureGeneration else { return }
-                capture.show(frames) { [weak self] image in
+                capture.show(frames, allowPin: preferences.desktopPinsEnabled) { [weak self] outcome in
                     guard let self, generation == self.captureGeneration else { return }
                     self.updateSuspension()
-                    guard let image else { self.inform("已取消"); return }
-                    self.recentImage = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
-                    self.copyRecent(); self.inform("截图已复制")
-                    NSSound(named: "Pop")?.play()
+                    switch outcome {
+                    case .cancelled:
+                        self.inform("已取消")
+                    case .pin(let image):
+                        self.desktopPins.show(image)
+                        self.inform("已贴到桌面")
+                    case .copy(let image):
+                        self.recentImage = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+                        self.copyRecent(); self.inform("截图已复制")
+                        NSSound(named: "Pop")?.play()
+                    }
                 }
                 recordGestureOutcome("capture-overlay-shown")
             } catch {
@@ -373,12 +483,18 @@ import OSLog
     }
 
     @objc private func copyRecent() {
-        guard let recentImage, let cg = recentImage.cgImage(forProposedRect: nil, context: nil, hints: nil),
-              let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else { return }
+        if let recentImage { copyImage(recentImage) }
+    }
+    private func copyImage(_ image: NSImage) {
+        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else {
+            shortcutFeedback.showHint("无法转换图片")
+            return
+        }
         NSPasteboard.general.clearContents()
         guard NSPasteboard.general.setData(png, forType: .png) else { inform("复制失败，请重试"); return }
-        if let tiff = recentImage.tiffRepresentation { NSPasteboard.general.setData(tiff, forType: .tiff) }
-        clipboard.poll()
+        if let tiff = image.tiffRepresentation { NSPasteboard.general.setData(tiff, forType: .tiff) }
+        clipboard.poll(source: AppIdentity.displayName)
         shortcutFeedback.showCopied()
     }
     private func postShortcut(key: CGKeyCode, to pid: pid_t) -> Bool {
@@ -423,8 +539,9 @@ import OSLog
         cancelCapture()
         trigger.stop()
         historyPreview.dismiss()
+        desktopPins.closeAll()
+        imageIndex.update([], enabled: false)
         clipboard.stop()
-        clipboard.clear()
     }
 }
 
