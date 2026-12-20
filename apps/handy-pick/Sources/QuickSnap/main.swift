@@ -621,9 +621,7 @@ import OSLog
     }
 }
 
-if CommandLine.arguments.dropFirst().elementsEqual([ImageTextIndex.workerArgument]) {
-    ImageTextIndex.runWorker()
-}
+HistoryOCR.runWorkerIfRequested()
 
 MainActor.assumeIsolated {
     let application = NSApplication.shared
