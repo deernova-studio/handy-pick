@@ -23,7 +23,7 @@ final class ShortcutTrigger {
     var onRecordingHint: ((String) -> Void)?
     var suspended = false {
         didSet {
-            if suspended { recognizer.cancel(); mouseOrigin = nil; modifierCandidate = nil }
+            if suspended { recognizer.cancel(); mouseOrigin = nil; modifierCandidate = nil; middle.cancel() }
         }
     }
     private(set) var recording = false
@@ -36,6 +36,7 @@ final class ShortcutTrigger {
     private var recognizer = ShortcutRecognizer(interval: NSEvent.doubleClickInterval)
     private var gestureBinding: ShortcutBinding?
     private var mouseOrigin: MousePress?
+    private let middle = MiddleClicks()
     private var keyGate = KeyPressGate()
     private var heldModifiers: Set<UInt16> = []
     private var modifierCandidate: UInt16?
@@ -56,6 +57,7 @@ final class ShortcutTrigger {
             let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier ?? 0
             if pid != self.frontmostPID {
                 self.recognizer.cancel()
+                self.middle.cancel()
                 self.mouseOrigin = nil
                 self.onInteraction?()
             }
@@ -71,6 +73,7 @@ final class ShortcutTrigger {
             guard let refcon else { return Unmanaged.passUnretained(event) }
             let owner = Unmanaged<ShortcutTrigger>.fromOpaque(refcon).takeUnretainedValue()
             if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                owner.middle.cancel()
                 if let tap = owner.tap { CGEvent.tapEnable(tap: tap, enable: true) }
                 return Unmanaged.passUnretained(event)
             }
@@ -89,6 +92,7 @@ final class ShortcutTrigger {
     }
 
     func beginRecording() -> Bool {
+        middle.cancel()
         generation &+= 1
         recognizer.cancel(); mouseOrigin = nil
         modifierCandidate = nil; keyGate.reset(); heldModifiers.removeAll()
@@ -135,6 +139,7 @@ final class ShortcutTrigger {
             modifierCandidate = nil
             if case .modifier = gestureBinding { recognizer.cancel() }
             let pressedMouse = type == .otherMouseDown ? event.getIntegerValueField(.mouseEventButtonNumber) : nil
+            if pressedMouse != 2 { middle.releaseToSystem() }
             if case .mouse(let button) = gestureBinding, pressedMouse != button { recognizer.cancel() }
             if let origin = mouseOrigin, pressedMouse != origin.button { mouseOrigin = nil }
             if type != .keyDown || keyGate.heldResult(code: code) == nil {
@@ -180,6 +185,15 @@ final class ShortcutTrigger {
               mode.accepts(pressedBinding) else { return false }
         switch pressedBinding {
         case .mouse(let selected):
+            if selected == 2 {
+                switch middle.receive(event, target: frontmostPID) {
+                case .pass: return false
+                case .waiting: return true
+                case .doubleClick:
+                    deliver(pressedBinding, actions: actions, gesture: .init(target: frontmostPID, point: event.location))
+                    return true
+                }
+            }
             if type == .otherMouseDown {
                 mouseOrigin = MousePress(button: selected, point: event.location,
                                          time: TimeInterval(event.timestamp) / 1_000_000_000)
@@ -229,6 +243,10 @@ final class ShortcutTrigger {
             gestureBinding = pressedBinding
         }
         guard let gesture = recognizer.press(mode: mode, at: time, point: point, target: frontmostPID) else { return }
+        deliver(pressedBinding, actions: actions, gesture: gesture)
+    }
+
+    private func deliver(_ pressedBinding: ShortcutBinding, actions: Set<ShortcutAction>, gesture: ClickRecognizer.Gesture) {
         let invocation: Invocation
         if actions.count == 1, let action = actions.first {
             invocation = .direct(action)
@@ -259,6 +277,7 @@ final class ShortcutTrigger {
     }
 
     func stop() {
+        middle.releaseToSystem()
         generation &+= 1; active = false; recording = false; suspended = false
         recognizer.cancel(); gestureBinding = nil; mouseOrigin = nil
         keyGate.reset(); heldModifiers.removeAll(); modifierCandidate = nil
@@ -270,4 +289,72 @@ final class ShortcutTrigger {
         tap = nil; source = nil
     }
     deinit { stop() }
+}
+
+/// Hold only a bound middle button until it is known to be a shortcut.
+/// A single click must reach the app as a matched down/up pair, exactly once.
+private final class MiddleClicks {
+    enum Result { case pass, waiting, doubleClick }
+    private var events: [CGEvent] = []
+    private var timeout: Timer?
+    private var target: pid_t = 0
+
+    func receive(_ event: CGEvent, target: pid_t) -> Result {
+        let interval = NSEvent.doubleClickInterval
+        if event.type == .otherMouseDown {
+            if let first = events.first {
+                let elapsed = Double(event.timestamp) - Double(first.timestamp)
+                if events.count != 2 || self.target != target || elapsed < 0 ||
+                    elapsed > interval * 1_000_000_000 || moved(event, from: first) {
+                    releaseToSystem()
+                }
+            }
+            guard let down = event.copy() else { releaseToSystem(); return .pass }
+            self.target = target
+            events.append(down)
+            timeout?.invalidate()
+            let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in self?.releaseToSystem() }
+            timeout = timer
+            RunLoop.main.add(timer, forMode: .common)
+            return .waiting
+        }
+        // After a hold or a drag, the original down has already been forwarded.
+        guard let down = events.last, down.type == .otherMouseDown else { return .pass }
+        if moved(event, from: down) {
+            // Post the first drag after its delayed down, in the same event stream.
+            guard let next = event.copy() else { releaseToSystem(); return .pass }
+            events.append(next)
+            releaseToSystem()
+            return .waiting
+        }
+        guard event.type == .otherMouseUp else { return .waiting }
+        if events.count == 3 {
+            cancel()
+            return .doubleClick
+        }
+        guard let up = event.copy() else { releaseToSystem(); return .pass }
+        events.append(up)
+        return .waiting
+    }
+
+    private func moved(_ event: CGEvent, from down: CGEvent) -> Bool {
+        hypot(event.location.x - down.location.x, event.location.y - down.location.y) > 6
+    }
+
+    func cancel() {
+        timeout?.invalidate()
+        timeout = nil
+        events.removeAll()
+    }
+
+    func releaseToSystem() {
+        guard !events.isEmpty else { return }
+        defer { cancel() }
+        // Never deliver a deferred click to a newly activated app.
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target else { return }
+        for event in events {
+            event.setIntegerValueField(.eventSourceUserData, value: ShortcutTrigger.syntheticEventTag)
+            event.post(tap: .cgSessionEventTap)
+        }
+    }
 }
