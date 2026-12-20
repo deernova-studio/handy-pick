@@ -94,10 +94,10 @@ import OSLog
             self?.preferences.feedback(L10n.text("labs.queued"))
             self?.imageIndex.retryFailures()
         }
-        imageIndex.onChange = { [weak self] in
+        imageIndex.onChange = { [weak self] completedID in
             guard let self else { return }
             self.preferences.updateImageSearch(self.imageIndex)
-            self.panel.imageIndexDidChange()
+            self.panel.imageIndexDidChange(completed: completedID)
         }
         imageIndex.onError = { [weak self] in self?.preferences.feedback($0, error: true) }
         clipboard.onChange = { [weak self] entries in
@@ -619,6 +619,10 @@ import OSLog
         imageIndex.update([], enabled: false)
         clipboard.stop()
     }
+}
+
+if CommandLine.arguments.dropFirst().elementsEqual([ImageTextIndex.workerArgument]) {
+    ImageTextIndex.runWorker()
 }
 
 MainActor.assumeIsolated {

@@ -191,6 +191,8 @@
 "panel.imageSize" = "Image %@";
 "panel.imageText" = "Image text · %@";
 "panel.indexing" = "Indexing · %@";
+"panel.incomplete" = "Partial results · %@";
+"panel.partialHint" = "Some images couldn’t be read. Retry in Settings → Labs.";
 "panel.reading" = "Reading text in images…";
 "panel.noMatch" = "No matches for “%@”";
 "panel.noPins" = "No pinned items yet";
@@ -238,6 +240,8 @@
 
 /* Image text */
 "ocr.decode" = "An image in history couldn’t be decoded or indexed.";
+"ocr.worker" = "Image recognition stopped. Retry in Labs.";
+"ocr.timeout" = "Image recognition timed out. Retry in Labs.";
 "ocr.error" = "Text recognition failed (error %ld). Retry in Labs.";
 "ocr.cancelled" = "Text recognition cancelled.";
 "ocr.reading" = "Recognizing text…";

@@ -86,7 +86,7 @@ if "$BETA"; then
     plutil -replace "$key" -string '随取 Beta' "$STAGED_APP/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
   done
 fi
-plutil -lint "$STAGED_APP/Contents/Info.plist"
+plutil -lint "$STAGED_APP/Contents/Info.plist" "$STAGED_APP"/Contents/Resources/*.lproj/*.strings
 if "$RELEASE"; then
   KEYCHAIN_ARGS=()
   if [ -n "${SIGNING_KEYCHAIN:-}" ]; then KEYCHAIN_ARGS=(--keychain "$SIGNING_KEYCHAIN"); fi

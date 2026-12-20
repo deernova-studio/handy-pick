@@ -191,6 +191,8 @@
 "panel.imageSize" = "图片 %@";
 "panel.imageText" = "图片文字 · %@";
 "panel.indexing" = "识别中 · %@";
+"panel.incomplete" = "识别不全 · %@";
+"panel.partialHint" = "部分图片识别失败，请在「偏好设置 → 实验室」重试";
 "panel.reading" = "正在识别图片文字…";
 "panel.noMatch" = "没有匹配“%@”的记录";
 "panel.noPins" = "还没有固定的记录";
@@ -238,6 +240,8 @@
 
 /* Image text */
 "ocr.decode" = "有一张历史图片无法解码，未能建立文字索引。";
+"ocr.worker" = "图片识别进程未能完成，可在实验室重试。";
+"ocr.timeout" = "图片识别超时，可在实验室重试。";
 "ocr.error" = "图片文字识别失败（错误码 %ld），可在实验室重试。";
 "ocr.cancelled" = "图片文字识别已取消。";
 "ocr.reading" = "正在识别文字…";

@@ -144,6 +144,15 @@ private final class ItemView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
+    func showImageMatch(_ snippet: String, source: String?) {
+        if grid {
+            subLabel.stringValue = snippet
+        } else {
+            titleLabel.stringValue = snippet
+            subLabel.stringValue = L10n.format("panel.imageText", source ?? L10n.text("panel.unknown"))
+        }
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
         return hit === pinButton ? hit : nil
@@ -333,15 +342,22 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         if (viewIfLoaded?.window as? ShortcutPanel)?.isPresented == true { reload(keepSelection: true) }
     }
 
-    func imageIndexDidChange() {
+    func imageIndexDidChange(completed id: UUID?) {
         guard !query.isEmpty, filter != 2, (viewIfLoaded?.window as? ShortcutPanel)?.isPresented == true else { return }
         let words = searchWords
-        // Avoid rebuilding rows and dismissing the hover card for every unrelated image.
-        if entries.filter({ matches($0, words) }).map(\.id) == orderedIDs {
-            updateResultStatus()
-        } else {
+        if let id, let entry = entries.first(where: { $0.id == id }) {
+            // A source-name match can already be visible when OCR finishes.
+            if let row = rows[id] {
+                updateImageMatch(row, entry: entry, words: words)
+            } else if matches(entry, words) {
+                reload(keepSelection: true)
+                return
+            }
+        } else if entries.filter({ matches($0, words) }).map(\.id) != orderedIDs {
             reload(keepSelection: true)
+            return
         }
+        updateResultStatus()
     }
 
     func limitHeight(to available: CGFloat) {
@@ -518,6 +534,11 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         return result
     }
 
+    private func updateImageMatch(_ row: ItemView, entry: ClipboardHistory.Entry, words: [String]) {
+        guard let hit = imageIndex?.matchingLines(for: entry.id, words: words).first else { return }
+        row.showImageMatch(displayText(hit.text, words, context: filter == 1 ? 1 : 4), source: entry.source)
+    }
+
     private func reload(keepSelection: Bool) {
         guard isViewLoaded else { return }
         cancelPeek()
@@ -546,16 +567,12 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
                 let size = pixelSize(of: entry, data)
                 title = size.isEmpty ? L10n.text("panel.image") : L10n.format("panel.imageSize", size)
                 if grid, entry.source == nil, !size.isEmpty { sub = size }
-                if let hit = imageIndex?.matchingLines(for: entry.id, words: words).first {
-                    let snippet = displayText(hit.text, words, context: grid ? 1 : 4)
-                    if grid { sub = snippet }
-                    else { title = snippet; sub = L10n.format("panel.imageText", sub) }
-                }
             }
             let frame = grid
                 ? NSRect(x: Metrics.inset + CGFloat(index % 3) * tileW, y: Metrics.inset + CGFloat(index / 3) * tileH, width: tileW, height: tileH)
                 : NSRect(x: Metrics.inset, y: y, width: Metrics.contentWidth, height: height)
             let row = ItemView(frame: frame, entry: entry, title: title, sub: sub, key: index < 9 ? "⌥\(index + 1)" : "", grid: grid, target: self, action: #selector(pinTapped(_:)))
+            if case .image = entry.content { updateImageMatch(row, entry: entry, words: words) }
             row.isSelected = entry.id == selectedID
             doc.addSubview(row)
             rows[entry.id] = row
@@ -571,13 +588,20 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
     }
 
     private func updateResultStatus() {
-        let pending = filter != 2 && !query.isEmpty && (imageIndex?.remaining ?? 0) > 0
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let searchesImages = filter != 2 && !trimmed.isEmpty
+        let pending = searchesImages && (imageIndex?.remaining ?? 0) > 0 &&
+            (filter != 3 || entries.contains { $0.pinned && imageIndex?.recognitionPending(for: $0.id) == true })
+        let incomplete = searchesImages && (imageIndex?.failedCount ?? 0) > 0 &&
+            (filter != 3 || entries.contains { $0.pinned && imageIndex?.recognitionFailed(for: $0.id) == true })
         let count = L10n.items(visible.count)
-        countLabel.stringValue = pending ? L10n.format("panel.indexing", count) : count
+        if pending { countLabel.stringValue = L10n.format("panel.indexing", count) }
+        else if incomplete { countLabel.stringValue = L10n.format("panel.incomplete", count) }
+        else { countLabel.stringValue = count }
         emptyLabel.isHidden = !visible.isEmpty
         if visible.isEmpty {
-            let trimmed = query.trimmingCharacters(in: .whitespaces)
             if pending { emptyLabel.stringValue = L10n.text("panel.reading") }
+            else if incomplete { emptyLabel.stringValue = L10n.text("panel.partialHint") }
             else if !trimmed.isEmpty { emptyLabel.stringValue = L10n.format("panel.noMatch", trimmed) }
             else if filter == 3 { emptyLabel.stringValue = L10n.text("panel.noPins") }
             else { emptyLabel.stringValue = entries.isEmpty ? L10n.text("panel.empty") : L10n.text("panel.noItems") }
