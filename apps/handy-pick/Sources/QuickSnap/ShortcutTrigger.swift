@@ -15,22 +15,17 @@ final class ShortcutTrigger {
     }
 
     static let syntheticEventTag: Int64 = 0x51534E4150
-    var bindings: [ShortcutAction: ShortcutBinding] = [:]
-    var mode: ShortcutMode = .doublePress
+    var profile = ShortcutProfile()
+    var onToggleHistory: (() -> Void)?
     var onAction: ((Invocation, pid_t) -> Void)?
     var onInteraction: (() -> Void)?
-    var onRecorded: ((ShortcutBinding?) -> Void)?
-    var onRecordingHint: ((String) -> Void)?
     var suspended = false {
         didSet {
             if suspended { recognizer.cancel(); mouseOrigin = nil; modifierCandidate = nil; middle.cancel() }
         }
     }
-    private(set) var recording = false
-    private var active = false
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
-    private var localMonitor: Any?
     private var activationObserver: NSObjectProtocol?
     private var frontmostPID: Int32 = 0
     private var recognizer = ShortcutRecognizer(interval: NSEvent.doubleClickInterval)
@@ -42,13 +37,11 @@ final class ShortcutTrigger {
     private var modifierCandidate: UInt16?
     private var generation = 0
 
-    var running: Bool { active && tap != nil }
+    var running: Bool { tap != nil }
 
-    @discardableResult func start(active: Bool) -> Bool {
-        self.active = active
-        guard active || recording else { stop(); return true }
+    @discardableResult func start() -> Bool {
         if tap != nil { return true }
-        guard AXIsProcessTrusted() else { self.active = false; return false }
+        guard AXIsProcessTrusted() else { return false }
         frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
         activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
@@ -83,50 +76,7 @@ final class ShortcutTrigger {
         source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: port, enable: true)
-        // Covers events addressed directly to this app while the shortcut recorder is open.
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .otherMouseDown]) { [weak self] event in
-            guard let self, self.recording, let cg = event.cgEvent else { return event }
-            return self.process(cg.type, cg) ? nil : event
-        }
         return true
-    }
-
-    func beginRecording() -> Bool {
-        middle.cancel()
-        generation &+= 1
-        recognizer.cancel(); mouseOrigin = nil
-        modifierCandidate = nil; keyGate.reset(); heldModifiers.removeAll()
-        recording = true
-        guard start(active: active) else { recording = false; return false }
-        return true
-    }
-
-    func cancelRecording() {
-        generation &+= 1
-        recording = false; modifierCandidate = nil; recognizer.cancel()
-        if !active { stop() }
-    }
-
-    private func record(_ value: ShortcutBinding?) {
-        recording = false; modifierCandidate = nil; recognizer.cancel()
-        let token = generation
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.generation == token else { return }
-            self.onRecorded?(value)
-        }
-    }
-
-    private func acceptRecordedBinding(_ value: ShortcutBinding) {
-        if mode.accepts(value) {
-            record(value)
-            return
-        }
-        let hint = mode == .chord ? "请按修饰键 + 主键" : "请换一个按键"
-        let token = generation
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.recording, self.generation == token else { return }
-            self.onRecordingHint?(hint)
-        }
     }
 
     private func process(_ type: CGEventType, _ event: CGEvent) -> Bool {
@@ -146,27 +96,10 @@ final class ShortcutTrigger {
                 onInteraction?()
             }
         }
-        if recording {
-            if type == .otherMouseDown {
-                let value = ShortcutBinding.mouse(event.getIntegerValueField(.mouseEventButtonNumber))
-                acceptRecordedBinding(value)
-                return true
-            } else if type == .keyDown {
-                if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return true }
-                if code == 53 { record(nil); return true }
-                let value = ShortcutBinding.key(code, flags & ShortcutBinding.modifierMask)
-                acceptRecordedBinding(value)
-                return true
-            } else if let modifier, mode == .doublePress {
-                acceptRecordedBinding(modifier)
-                // Modifier state continues to flow to the OS so it can never become stuck.
-            }
-            return false
-        }
         // Pair releases even while the screenshot overlay temporarily suspends shortcuts.
         if type == .keyUp { return keyGate.up(code: code) == .consume }
         if type == .keyDown, let held = keyGate.heldResult(code: code) { return held == .consume }
-        guard active, !suspended else { return false }
+        guard running, !suspended else { return false }
         let pressedBinding: ShortcutBinding
         switch type {
         case .otherMouseDown, .otherMouseUp, .otherMouseDragged:
@@ -180,8 +113,20 @@ final class ShortcutTrigger {
         default:
             return false
         }
-        let actions = Set(bindings.compactMap { $0.value == pressedBinding ? $0.key : nil })
-        guard !actions.isEmpty,
+        if type == .keyDown, pressedBinding == profile.panel.binding {
+            let result = keyGate.down(binding: pressedBinding, code: code, flags: flags, repeating: false)
+            if result == .press {
+                recognizer.cancel()
+                let token = generation
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.running, !self.suspended, self.generation == token else { return }
+                    self.onToggleHistory?()
+                }
+            }
+            return result != .pass
+        }
+        let actions = Set(profile.actions.compactMap { $0.value.binding == pressedBinding ? $0.key : nil })
+        guard let first = actions.first, let mode = profile.actions[first]?.mode,
               mode.accepts(pressedBinding) else { return false }
         switch pressedBinding {
         case .mouse(let selected):
@@ -230,7 +175,7 @@ final class ShortcutTrigger {
         guard Self.modifierFlag(code).map({ flags.contains($0) }) == true else { return nil }
         heldModifiers.insert(code)
         // Count a modifier on release only when it was tapped by itself.
-        if recording || (active && !suspended) {
+        if running && !suspended {
             modifierCandidate = heldModifiers.count == 1 ? code : nil
         }
         return nil
@@ -242,6 +187,7 @@ final class ShortcutTrigger {
             recognizer.cancel()
             gestureBinding = pressedBinding
         }
+        guard let action = actions.first, let mode = profile.actions[action]?.mode else { return }
         guard let gesture = recognizer.press(mode: mode, at: time, point: point, target: frontmostPID) else { return }
         deliver(pressedBinding, actions: actions, gesture: gesture)
     }
@@ -258,8 +204,9 @@ final class ShortcutTrigger {
         }
         let token = generation
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.running, !self.recording, !self.suspended, self.generation == token else { return }
-            guard self.mode.allowsActivation(for: pressedBinding,
+            guard let self, self.running, !self.suspended, self.generation == token else { return }
+            guard let action = actions.first, let mode = self.profile.actions[action]?.mode else { return }
+            guard mode.allowsActivation(for: pressedBinding,
                 focusAllowsShortcut: TypingFocus.allowsShortcut(for: gesture.target)) else { return }
             self.onAction?(invocation, gesture.target)
         }
@@ -278,12 +225,11 @@ final class ShortcutTrigger {
 
     func stop() {
         middle.releaseToSystem()
-        generation &+= 1; active = false; recording = false; suspended = false
+        generation &+= 1; suspended = false
         recognizer.cancel(); gestureBinding = nil; mouseOrigin = nil
         keyGate.reset(); heldModifiers.removeAll(); modifierCandidate = nil
         if let observer = activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         activationObserver = nil
-        if let localMonitor { NSEvent.removeMonitor(localMonitor) }; localMonitor = nil
         if let tap { CGEvent.tapEnable(tap: tap, enable: false); CFMachPortInvalidate(tap) }
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
         tap = nil; source = nil

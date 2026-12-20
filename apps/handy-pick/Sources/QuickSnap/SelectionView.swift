@@ -23,6 +23,11 @@ final class SelectionView: NSView, NSTextFieldDelegate {
     private var toolbar: PaperlightGlass?
     private var toolButtons: [NSButton] = []
     private var textField: NSTextField?
+    // Never turn editing commands into history navigation or discard unsaved marks.
+    var ownsPreviewKeys: Bool {
+        textField != nil || draft != nil || !annotations.isEmpty || (tool != nil && textSelection == nil) ||
+            textSelection?.overlay.selectedText.isEmpty == false
+    }
     private var textOrigin: CGPoint = .zero
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
