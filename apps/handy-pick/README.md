@@ -13,7 +13,11 @@ one run handy-pick:check
 one run handy-pick:build
 one run handy-pick:dev
 one run handy-pick:pack
+one run handy-pick:beta
 ```
+
+`beta` builds a local Apple Development signed `build/beta/HandyPick-Beta.dmg`.
+本机体验版使用 `beta` 任务，证书选择和首次授权见[开发参考](../../docs/reference.zh-CN.md#本机-beta)。
 
 After editing Taskfile.yml, run `one init mise` at the workspace root.
 修改 Taskfile 后，在仓库根目录运行 `one init mise` 同步任务。

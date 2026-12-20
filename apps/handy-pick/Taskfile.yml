@@ -22,6 +22,10 @@ tasks:
     cmds:
       - bash Scripts/package.sh --dev
       - bash Scripts/pack.sh
+  beta:
+    desc: Package a local Apple Development signed Beta / 用开发证书打包本机 Beta
+    cmds:
+      - bash Scripts/package.sh --beta
   sign:
     desc: Build a Developer ID release candidate / 构建 Developer ID 发布候选
     cmds:

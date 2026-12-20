@@ -42,9 +42,9 @@ import VisionKit
 
         var message: String {
             switch self {
-            case .decode: return "有一张历史图片无法解码，未能建立文字索引。"
-            case .vision(let code): return "图片文字识别失败（错误码 \(code)），可在实验室重试。"
-            case .cancelled: return "图片文字识别已取消。"
+            case .decode: return L10n.text("ocr.decode")
+            case .vision(let code): return L10n.format("ocr.error", code)
+            case .cancelled: return L10n.text("ocr.cancelled")
             }
         }
     }

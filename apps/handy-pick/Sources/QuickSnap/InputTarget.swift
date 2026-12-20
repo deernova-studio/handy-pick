@@ -103,20 +103,23 @@ struct InputTarget: @unchecked Sendable {
         if hitPID != pid { return .unavailable }
         let canCopy = allowed.contains(.copy)
         let canPaste = allowed.contains(.paste)
-        if canCopy, let copy = copyAction(for: selection(at: hit), pid: pid) { return copy }
+        if let copy = copyAction(for: selection(at: hit), pid: pid) {
+            return canCopy ? copy : .unavailable
+        }
         if let input = input(at: point, hit: hit, pid: pid) {
-            if input.isEmbeddedTerminal, canCopy {
+            if input.isEmbeddedTerminal {
                 // The helper textarea's selection does not describe the terminal's selection.
-                return .copyFocused(input)
+                return canCopy ? .copyFocused(input) : .unavailable
             }
-            if canCopy && canPaste {
-                // Hit-testing may return a containing group or a web child. Read
-                // the actual paste target before deciding that it has no selection.
-                let selection = selection(of: input.element)
-                if let copy = copyAction(for: selection, pid: pid) { return copy }
-                guard case .empty = selection else { return .unknownSelection }
+            // A hit may be a web child or a containing group. Paste + screenshot
+            // needs the same empty-selection guarantee as a three-way binding.
+            let selection = selection(of: input.element)
+            if let copy = copyAction(for: selection, pid: pid) {
+                return canCopy ? copy : .unavailable
             }
-            return canPaste ? .paste(input) : .unavailable
+            guard canPaste else { return .unavailable }
+            guard case .empty = selection else { return .unknownSelection }
+            return .paste(input)
         }
         if canConfirmBackground(hit, at: point, pid: pid) {
             return .unavailable
@@ -235,17 +238,19 @@ struct InputTarget: @unchecked Sendable {
     }
 
     /// A missing string is inconclusive. Check the range before allowing paste.
-    private static func selection(of element: AXUIElement) -> Selection {
+    private static func selection(of element: AXUIElement, afterFocus: Bool = false) -> Selection {
         guard attribute(element, kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole as String,
               !isTerminalHelper(element) else { return .unknown }
         let text = attribute(element, kAXSelectedTextAttribute) as? String
         if let text, !text.isEmpty { return .text(text) }
 
-        let (rangeStatus, value) = readAttribute(element, kAXSelectedTextRangeAttribute)
-        if let value, let range = textRange(value) {
-            return range.length == 0 ? .empty : selection(for: value, in: element)
+        let (_, value) = readAttribute(element, kAXSelectedTextRangeAttribute)
+        let primary = value.flatMap(textRange)
+        if let value, let primary, primary.length > 0 {
+            return selection(for: value, in: element)
         }
 
+        // An empty primary caret can coexist with a second, nonempty selection.
         let (rangesStatus, values) = readAttribute(element, kAXSelectedTextRangesAttribute)
         if let ranges = values as? [CFTypeRef] {
             var hasInvalidRange = false
@@ -254,14 +259,15 @@ struct InputTarget: @unchecked Sendable {
                 // Native Copy preserves all disjoint selections and their formats.
                 if range.length > 0 { return .unreadableRange(element) }
             }
-            return hasInvalidRange ? .unknown : .empty
+            if hasInvalidRange { return .unknown }
+            return primary != nil || !ranges.isEmpty ? .empty : .unknown
         }
 
-        let missing: [AXError] = [.attributeUnsupported, .noValue]
-        if text == "", missing.contains(rangeStatus), missing.contains(rangesStatus) {
-            return .empty
-        }
-        return .unknown
+        guard primary != nil else { return .unknown }
+        // Chrome can report a valid empty caret but fail the optional multi-range
+        // query until the field gets focus. Only proceed to focus in that case.
+        if !afterFocus && rangesStatus == .failure { return .empty }
+        return rangesStatus == .attributeUnsupported || rangesStatus == .noValue ? .empty : .unknown
     }
 
     private static func textRange(_ value: CFTypeRef) -> CFRange? {
@@ -445,7 +451,23 @@ struct InputTarget: @unchecked Sendable {
         return unsafeBitCast(value, to: AXUIElement.self)
     }
 
-    func focusForEditing() async -> Bool {
+    enum PasteReadiness { case ready, focusLost, unsafeSelection }
+
+    func prepareForPaste() async -> PasteReadiness {
+        guard await focusForEditing(), !Task.isCancelled else { return .focusLost }
+        // Focusing a field can select its entire contents. Verify the actual
+        // focused editor after the focus change, immediately before posting ⌘V.
+        return await Self.perform(until: ProcessInfo.processInfo.systemUptime + 0.25) {
+            guard let focused = focusedElementOnWorker() else { return .focusLost }
+            guard case .empty = Self.selection(of: element, afterFocus: true) else { return .unsafeSelection }
+            if !CFEqual(focused, element) {
+                guard case .empty = Self.selection(of: focused, afterFocus: true) else { return .unsafeSelection }
+            }
+            return .ready
+        }
+    }
+
+    private func focusForEditing() async -> Bool {
         let deadline = ProcessInfo.processInfo.systemUptime + 0.5
         if await isFocused(until: min(deadline, ProcessInfo.processInfo.systemUptime + 0.2)) { return !Task.isCancelled }
         guard !Task.isCancelled else { return false }
@@ -464,19 +486,21 @@ struct InputTarget: @unchecked Sendable {
     }
 
     func isFocused(until deadline: TimeInterval = ProcessInfo.processInfo.systemUptime + 0.2) async -> Bool {
-        await Self.perform(until: deadline) { focusedOnWorker() }
+        await Self.perform(until: deadline) { focusedElementOnWorker() != nil }
     }
 
-    private func focusedOnWorker() -> Bool {
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
-        if Self.attribute(element, kAXFocusedAttribute) as? Bool == true { return true }
-        guard var current = Self.elementAttribute(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute) else { return false }
+    private func focusedElementOnWorker() -> AXUIElement? {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return nil }
+        guard let focused = Self.elementAttribute(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute) else {
+            return Self.attribute(element, kAXFocusedAttribute) as? Bool == true ? element : nil
+        }
+        var current = focused
         for _ in 0..<6 {
-            if CFEqual(current, element) { return true }
-            guard let parent = Self.elementAttribute(current, kAXParentAttribute), !CFEqual(parent, current) else { return false }
+            if CFEqual(current, element) { return focused }
+            guard let parent = Self.elementAttribute(current, kAXParentAttribute), !CFEqual(parent, current) else { return nil }
             current = parent
         }
-        return false
+        return nil
     }
 
     private static func isSettable(_ element: AXUIElement, _ name: String) -> Bool? {

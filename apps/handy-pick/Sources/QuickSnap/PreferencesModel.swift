@@ -8,11 +8,20 @@ import QuickSnapCore
     private let defaults = UserDefaults.standard
     @Published var pane = PreferencesView.Pane.general
     var onGeneralChange: (() -> Void)?
+    var onLanguageChange: (() -> Void)?
     var onShortcutChange: (() -> Void)?
     var onAccess: (() -> Void)?
     var onScreen: (() -> Void)?
     var onFinish: (() -> Void)?
 
+    @Published var language = AppLanguage.selected {
+        didSet {
+            guard oldValue != language else { return }
+            AppLanguage.selected = language
+            clearFeedback()
+            onLanguageChange?()
+        }
+    }
     @Published var pasteByDefault: Bool { didSet { save(pasteByDefault, "pasteByDefault") } }
     @Published var hoverEnabled: Bool { didSet { save(hoverEnabled, "hoverEnabled") } }
     @Published var hoverDelay: Int { didSet { save(hoverDelay, "hoverDelay") } }
@@ -31,7 +40,7 @@ import QuickSnapCore
     @Published private(set) var pinnedCount = 0
     @Published private(set) var paused: Bool
     @Published private(set) var profile: ShortcutProfile
-    @Published private(set) var message = "设置自动保存"
+    @Published private(set) var message = ""
     @Published private(set) var isError = false
     @Published private(set) var recording: KeySlot?
     @Published private(set) var trying = false
@@ -57,9 +66,11 @@ import QuickSnapCore
 
     private func save(_ value: Any, _ key: String) {
         defaults.set(value, forKey: key)
-        feedback("已保存")
+        clearFeedback()
         onGeneralChange?()
     }
+
+    func clearFeedback() { feedback("") }
 
     func feedback(_ text: String, error: Bool = false) {
         message = text
@@ -92,25 +103,25 @@ import QuickSnapCore
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = detail
-        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: L10n.text("action.cancel"))
         alert.addButton(withTitle: action).hasDestructiveAction = destructive
         let accepted = alert.runModal() == .alertSecondButtonReturn
-        if !accepted { feedback("已取消，原设置保持不变") }
+        if !accepted { clearFeedback() }
         return accepted
     }
 
     func setLocal(_ on: Bool) {
         guard on != storesLocally else { return }
         let accepted = on
-            ? confirm("在本机保存历史？", "当前 \(count) 条记录、固定项和后续复制的图文将以未加密文件保存在当前账户的应用支持目录。请留意敏感内容。", "保存到本机")
-            : confirm("切换为仅内存？", "将移除随取保存的本机历史文件。当前列表保留到退出，包括固定项。", "移除副本并切换", destructive: true)
+            ? confirm(L10n.text("privacy.confirmLocal"), L10n.format("privacy.localDetail", L10n.items(count)), L10n.text("privacy.local"))
+            : confirm(L10n.text("privacy.confirmMemory"), L10n.text("privacy.memoryDetail"), L10n.text("privacy.removeFile"), destructive: true)
         guard accepted else { return }
         do {
             try clipboard.setLocal(on)
             storesLocally = clipboard.storesLocally
-            feedback(on ? "本机历史已启用" : "本机历史文件已移除，退出后清空记录")
+            clearFeedback()
         } catch {
-            feedback("保存方式未更改：\(error.localizedDescription)", error: true)
+            feedback(L10n.format("privacy.storageError", error.localizedDescription), error: true)
         }
     }
 
@@ -120,38 +131,37 @@ import QuickSnapCore
         var proposed = clipboard.history
         proposed.setLimits(count: limit, days: days)
         let delta = count - proposed.entries.count
-        if delta > 0 && !confirm("应用新的保留规则？", "将移除 \(delta) 条过期或超出上限的记录。固定内容不受影响。",
-                                  "移除并应用", destructive: true) { return }
+        if delta > 0 && !confirm(L10n.text("privacy.confirmLimits"), L10n.format("privacy.limitDetail", L10n.items(delta)),
+                                  L10n.text("privacy.apply"), destructive: true) { return }
         historyLimit = limit
         retentionDays = days
         defaults.set(limit, forKey: "historyLimit")
         defaults.set(days, forKey: "retentionDays")
         clipboard.setLimits(count: limit, days: days)
-        feedback("保留规则已更新")
+        clearFeedback()
     }
 
     func togglePin(_ id: UUID) {
         var proposed = clipboard.history
         proposed.togglePin(id)
-        if proposed.entries.count < count && !confirm("取消固定并应用保留规则？",
-            "受当前时长或条数限制，一条未固定的记录将被移除。", "取消固定", destructive: true) { return }
+        if proposed.entries.count < count && !confirm(L10n.text("privacy.confirmUnpin"),
+            L10n.text("privacy.unpinDetail"), L10n.text("action.unpin"), destructive: true) { return }
         clipboard.togglePin(id)
     }
 
     func clear(includingPinned: Bool) {
         let n = includingPinned ? count : count - pinnedCount
-        let title = includingPinned ? "清空全部历史" : "清空未固定的记录"
-        guard n > 0, confirm(title + "？", "将移除 \(n) 条记录。系统剪贴板中的当前内容保持不变。",
+        let title = includingPinned ? L10n.text("privacy.deleteAll") : L10n.text("privacy.deleteUnpinned")
+        guard n > 0, confirm(L10n.format("privacy.confirmDelete", title), L10n.format("privacy.deleteDetail", L10n.items(n)),
                              title, destructive: true) else { return }
         clipboard.clear(includingPinned: includingPinned)
-        feedback("已清空 \(n) 条记录")
+        clearFeedback()
     }
 
     func setPaused(_ on: Bool) {
         clipboard.setPaused(on)
         paused = on
         save(on, "historyPaused")
-        feedback(on ? "已暂停记录，已有历史仍可使用" : "已继续记录")
     }
 
     func binding(_ slot: KeySlot) -> ShortcutBinding { profile[slot].binding }
@@ -171,7 +181,7 @@ import QuickSnapCore
             // Do not assign an arbitrary keyboard shortcut when leaving mouse mode.
             record(slot)
             newKeyMode = mode
-            feedback("请为「\(slot.title)」录制\(mode == .chord ? "单次" : "连按两次")键。Esc 取消")
+            feedback(L10n.format(mode == .chord ? "keys.recordOnce" : "keys.recordTwice", slot.title))
             return
         }
         setKey(key, for: slot, mode: mode)
@@ -180,18 +190,13 @@ import QuickSnapCore
     func setShared(_ on: Bool) {
         stopListening()
         var next = profile
-        next.shared = on
-        if !on {
-            for slot in [KeySlot.paste, .capture] {
-                if let why = next.problem(for: slot) { feedback(why + "，请先修改复制键", error: true); return }
-            }
-        }
+        next.setShared(on)
         apply(next)
     }
 
     func restoreShortcuts() {
         stopListening()
-        if confirm("恢复默认快捷键？", "将替换当前各项绑定并关闭共用。", "恢复默认") {
+        if confirm(L10n.text("keys.confirmRestore"), L10n.text("keys.confirmDetail"), L10n.text("keys.confirm")) {
             apply(ShortcutProfile())
         }
     }
@@ -201,9 +206,9 @@ import QuickSnapCore
             try next.save()
             profile = next
             stopListening()
-            feedback("快捷键已保存")
+            clearFeedback()
             onShortcutChange?()
-        } catch { feedback("未保存快捷键：\(error.localizedDescription)", error: true) }
+        } catch { feedback(L10n.format("keys.saveFailed", error.localizedDescription), error: true) }
     }
 
     private var newKeyMode: ShortcutMode?
@@ -218,18 +223,18 @@ import QuickSnapCore
         if recording == slot { stopListening(); return }
         stopListening()
         recording = slot
-        feedback("请按下新的快捷键，Esc 取消")
+        feedback(L10n.text("keys.recordPrompt"))
     }
 
     func toggleTrial() {
         let start = !trying
         stopListening()
         trying = start
-        if start { feedback("请在此窗口内试按，Esc 退出") }
+        if start { feedback(L10n.text("keys.tryPrompt")) }
     }
 
     func stopListening() {
-        if recording != nil || trying { feedback("设置自动保存") }
+        if recording != nil || trying { clearFeedback() }
         trying = false
         recording = nil
         lastTest = nil
@@ -272,16 +277,16 @@ import QuickSnapCore
     }
 
     private func test(_ key: ShortcutBinding, at time: TimeInterval) {
-        let matches = KeySlot.allCases.filter { binding($0) == key }
-        guard let first = matches.first else { lastTest = nil; feedback("此按键未绑定动作"); return }
+        let matches = profile.matchingSlots(for: key)
+        guard let first = matches.first else { lastTest = nil; feedback(L10n.text("keys.unassigned")); return }
         if profile[first].mode == .doublePress {
             guard let (previous, start) = lastTest, key == previous, time - start <= NSEvent.doubleClickInterval else {
                 lastTest = (key, time)
-                feedback("已收到第一次，请再按一次")
+                feedback(L10n.text("keys.pressAgain"))
                 return
             }
         }
         lastTest = nil
-        feedback("已识别 · " + matches.map(\.title).joined(separator: " / "))
+        feedback(L10n.format("keys.matched", matches.map(\.title).joined(separator: L10n.text("keys.separator"))))
     }
 }

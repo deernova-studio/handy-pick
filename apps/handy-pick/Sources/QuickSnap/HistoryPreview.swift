@@ -40,7 +40,7 @@ import QuickSnapCore
         let panel = PreviewPanel(contentRect: NSRect(origin: .zero, size: size),
                                  styleMask: [.titled, .closable, .resizable, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
-        panel.title = "预览"; panel.titleVisibility = .hidden
+        panel.title = L10n.text("preview.title"); panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
         panel.backgroundColor = Paperlight.canvas
         panel.level = .floating; panel.hidesOnDeactivate = false
@@ -86,7 +86,7 @@ import QuickSnapCore
             image.imageScaling = .scaleProportionallyUpOrDown
             image.imageAlignment = .alignCenter
             image.autoresizingMask = [.width, .height]
-            image.setAccessibilityLabel("剪贴板图片预览")
+            image.setAccessibilityLabel(L10n.text("preview.image"))
             root.addSubview(image)
         case .text(let string):
             let scroll = NSScrollView(frame: root.bounds.insetBy(dx: 16, dy: 16))
@@ -105,7 +105,7 @@ import QuickSnapCore
             text.textContainer?.containerSize = NSSize(width: scroll.contentSize.width, height: CGFloat.greatestFiniteMagnitude)
             text.textContainer?.widthTracksTextView = true
             text.string = string
-            text.setAccessibilityLabel("剪贴板文字预览")
+            text.setAccessibilityLabel(L10n.text("preview.text"))
             scroll.documentView = text
             root.addSubview(scroll)
         }
@@ -192,9 +192,9 @@ import QuickSnapCore
             statusLabel?.stringValue = ""
             return
         }
-        let actions = pasteByDefault ? "↩ 粘贴　⌥↩ 复制" : "↩ 复制　⌥↩ 粘贴"
-        let arrows = orderedIDs.count > 1 ? "　←→ 切换" : ""
-        statusLabel?.stringValue = "\(index + 1) / \(orderedIDs.count)\(arrows)　空格 返回列表　\(actions)"
+        let actions = pasteByDefault ? L10n.text("preview.pasteFirst") : L10n.text("preview.copyFirst")
+        let arrows = orderedIDs.count > 1 ? L10n.text("preview.switch") : ""
+        statusLabel?.stringValue = L10n.format("preview.guide", index + 1, orderedIDs.count, arrows, actions)
     }
 
     /// Moves to the nearest entry that still exists; stays put at either end.

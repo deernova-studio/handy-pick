@@ -6,9 +6,9 @@ enum ShortcutAction: Int, CaseIterable {
 
     var title: String {
         switch self {
-        case .copy: return "复制"
-        case .paste: return "粘贴"
-        case .capture: return "截图"
+        case .copy: return L10n.text("action.copy")
+        case .paste: return L10n.text("action.paste")
+        case .capture: return L10n.text("action.capture")
         }
     }
 

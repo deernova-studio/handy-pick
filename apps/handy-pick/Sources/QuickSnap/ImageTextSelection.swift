@@ -5,11 +5,14 @@ import OSLog
 /// On-device Live Text over the exact crop displayed to the user.
 @MainActor final class ImageTextSelection: NSImageView, ImageAnalysisOverlayViewDelegate {
     let overlay = ImageAnalysisOverlayView(frame: .zero)
-    private let status = NSTextField(labelWithString: "正在识别文字…")
+    private let status = NSTextField(labelWithString: "")
+    private var statusKey = "ocr.reading" {
+        didSet { status.stringValue = L10n.text(statusKey); needsLayout = true }
+    }
     private static let analyzer = ImageAnalyzer()
     private let progress = NSProgressIndicator()
     private let statusSurface = PaperlightSurface()
-    private let retry = NSButton(title: "重试", target: nil, action: nil)
+    private let retry = NSButton(title: "", target: nil, action: nil)
     private var loadingTask: Task<Void, Never>?
     private var loadingShownAt: TimeInterval?
     private var sourceImage: CGImage?
@@ -50,7 +53,7 @@ import OSLog
         addSubview(overlay)
         sourceImage = image
         status.font = Paperlight.caption; status.textColor = Paperlight.secondary
-        status.setAccessibilityLabel("文字识别状态")
+        refreshLanguage()
         statusSurface.fill = Paperlight.raised; statusSurface.radius = 8
         statusSurface.isHidden = true; addSubview(statusSurface)
         progress.style = .spinning; progress.controlSize = .small
@@ -60,6 +63,14 @@ import OSLog
         retry.isHidden = true; statusSurface.addSubview(retry)
         if let cached { apply(cached) } else { recognize() }
     }
+
+    func refreshLanguage() {
+        status.setAccessibilityLabel(L10n.text("ocr.status"))
+        status.stringValue = L10n.text(statusKey)
+        retry.title = L10n.text("ocr.retry")
+        needsLayout = true
+    }
+
     private func apply(_ analysis: ImageAnalysis) {
         recognitionFinished = true; recognizedText = analysis.transcript
         overlay.analysis = analysis; overlay.selectableItemsHighlighted = false
@@ -72,7 +83,7 @@ import OSLog
                 guard !Task.isCancelled else { return }; self?.statusSurface.isHidden = true
             }
         } else { statusSurface.isHidden = hideStatus }
-        status.stringValue = analysis.hasResults(for: .text) ? "可拖选文字" : "未识别到文字"; needsLayout = true
+        statusKey = analysis.hasResults(for: .text) ? "ocr.select" : "ocr.noText"
     }
     @objc private func retryRecognition() { recognize() }
     private func recognize() {
@@ -80,20 +91,20 @@ import OSLog
         work?.cancel(); loadingTask?.cancel()
         recognitionFinished = false; loadingShownAt = nil; retry.isHidden = true; statusSurface.isHidden = true
         guard ImageAnalyzer.isSupported else {
-            status.stringValue = "此设备不支持文字识别"; recognitionFinished = true
+            statusKey = "ocr.unsupported"; recognitionFinished = true
             statusSurface.isHidden = false; return
         }
         loadingTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled, let self, !self.recognitionFinished else { return }
             self.loadingShownAt = ProcessInfo.processInfo.systemUptime
-            self.status.stringValue = "识别文字…"; self.statusSurface.isHidden = false
+            self.statusKey = "ocr.running"; self.statusSurface.isHidden = false
             self.progress.isHidden = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             if !self.progress.isHidden { self.progress.startAnimation(nil) }
             self.needsLayout = true
             try? await Task.sleep(for: .seconds(10))
             guard !Task.isCancelled, !self.recognitionFinished else { return }
-            self.status.stringValue = "仍在识别，可按 Esc 退出"; self.needsLayout = true
+            self.statusKey = "ocr.wait"
         }
         work = Task { [weak self] in
             let started = ProcessInfo.processInfo.systemUptime
@@ -105,7 +116,7 @@ import OSLog
             } catch {
                 guard !Task.isCancelled, let self else { return }
                 self.loadingTask?.cancel(); self.progress.stopAnimation(nil); self.progress.isHidden = true
-                self.recognitionFinished = true; self.status.stringValue = "识别失败"
+                self.recognitionFinished = true; self.statusKey = "ocr.failed"
                 self.statusSurface.isHidden = false; self.retry.isHidden = false; self.needsLayout = true
             }
         }
@@ -115,11 +126,13 @@ import OSLog
     func stop() { loadingTask?.cancel(); progress.stopAnimation(nil); work?.cancel(); work = nil; overlay.analysis = nil; feedback.hide() }
     override func layout() {
         super.layout()
-        let width = min(bounds.width, retry.isHidden ? 220.0 : 180.0)
+        let left: CGFloat = progress.isHidden ? 10 : 32
+        let right: CGFloat = retry.isHidden ? 10 : 64
+        let width = min(bounds.width, ceil(status.intrinsicContentSize.width) + left + right)
         statusSurface.frame = NSRect(x: max(0, (bounds.width-width)/2), y: max(0, bounds.height-40), width: width, height: 32)
         progress.frame = NSRect(x: 8, y: 8, width: 16, height: 16)
-        status.frame = NSRect(x: 32, y: 8, width: max(0,width-(retry.isHidden ? 40 : 88)), height: 16)
-        retry.frame = NSRect(x: width-52, y: 4, width: 48, height: 24)
+        status.frame = NSRect(x: left, y: 8, width: max(0, width - left - right), height: 16)
+        retry.frame = NSRect(x: width-60, y: 4, width: 56, height: 24)
     }
     @discardableResult func copyText(allIfUnselected: Bool, pasteboard: NSPasteboard = .general) -> Bool {
         let selected = overlay.selectedText
@@ -144,10 +157,10 @@ import OSLog
     }
     func overlayView(_ overlayView: ImageAnalysisOverlayView, updatedMenuFor menu: NSMenu, for event: NSEvent, at point: CGPoint) -> NSMenu {
         let result = NSMenu()
-        let copy = NSMenuItem(title: "复制文字", action: #selector(copySelected), keyEquivalent: "")
+        let copy = NSMenuItem(title: L10n.text("action.copyText"), action: #selector(copySelected), keyEquivalent: "")
         copy.target = self; copy.isEnabled = !overlay.selectedText.isEmpty
         result.autoenablesItems = false; result.addItem(copy)
-        let all = NSMenuItem(title: "复制全部文字", action: #selector(copyAll), keyEquivalent: "")
+        let all = NSMenuItem(title: L10n.text("ocr.copyAll"), action: #selector(copyAll), keyEquivalent: "")
         all.target = self; all.isEnabled = !recognizedText.isEmpty; result.addItem(all)
         return result
     }

@@ -4,7 +4,7 @@ import AppKit
 @MainActor final class ShortcutFeedback {
     private let panel: NSPanel
     private let symbol = NSImageView(frame: NSRect(x: 12, y: 9, width: 14, height: 14))
-    private let label = NSTextField(labelWithString: "已复制")
+    private let label = NSTextField(labelWithString: L10n.text("status.copied"))
     private var dismissal: DispatchWorkItem?
 
     init() {
@@ -31,7 +31,7 @@ import AppKit
     }
 
     func showCopied() {
-        show("已复制", icon: "checkmark.circle.fill", tint: Paperlight.success, duration: 0.9)
+        show(L10n.text("status.copied"), icon: "checkmark.circle.fill", tint: Paperlight.success, duration: 0.9)
     }
 
     func showHint(_ message: String) {

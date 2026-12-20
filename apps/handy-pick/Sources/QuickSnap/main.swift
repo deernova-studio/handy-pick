@@ -8,6 +8,9 @@ import OSLog
     private let panel = ShortcutPopover()
     private lazy var shortcutPanel = ShortcutPanel(editor: panel)
     private let trigger = ShortcutTrigger()
+    private var windowMouseMonitor: Any?
+    private var windowClicks = ClickRecognizer(interval: NSEvent.doubleClickInterval)
+    private var middleDown: NSEvent?
     private let capture = CaptureController()
     private let shortcutFeedback = ShortcutFeedback()
     private let clipboard = ClipboardMonitor()
@@ -38,10 +41,15 @@ import OSLog
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         do {
-            preferences = try PreferencesModel(clipboard: clipboard, profile: ShortcutProfile.load())
+            let (profile, reassigned) = try ShortcutProfile.load()
+            preferences = PreferencesModel(clipboard: clipboard, profile: profile)
+            if !reassigned.isEmpty {
+                let updates = reassigned.map { L10n.format("keys.reassigned", $0.title, profile[$0].binding.displayName) }
+                shortcutFeedback.showHint(updates.joined(separator: " · "))
+            }
         } catch {
             let alert = NSAlert(error: error)
-            alert.messageText = "无法读取快捷键设置，原设置未改动"
+            alert.messageText = L10n.text("status.loadShortcuts")
             alert.runModal()
             NSApp.terminate(nil)
             return
@@ -51,6 +59,15 @@ import OSLog
         preferences.onAccess = { [weak self] in self?.requestAccessibilityPermission() }
         preferences.onScreen = { [weak self] in self?.requestScreenCapturePermission() }
         preferences.onGeneralChange = { [weak self] in self?.applyPreferences() }
+        preferences.onLanguageChange = { [weak self] in
+            guard let self else { return }
+            self.preferencesWindow.refreshLanguage()
+            self.status.button?.setAccessibilityLabel(AppIdentity.displayName)
+            self.shortcutPanel.title = AppIdentity.displayName
+            self.panel.refreshLanguage()
+            self.desktopPins.refreshLanguage()
+            self.showMonitoringStatus()
+        }
         preferences.onShortcutChange = { [weak self] in
             self?.applyPreferences()
             self?.startMonitoring()
@@ -61,9 +78,8 @@ import OSLog
         status.button?.target = self; status.button?.action = #selector(statusClicked)
         status.button?.sendAction(on: [.leftMouseUp])
         shortcutPanel.onVisibilityChange = { [weak self] in self?.updateSuspension() }
-        panel.onMenu = { [weak self] button in
-            self?.makeMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 4), in: button)
-        }
+        panel.onOpenPreferences = { [weak self] in self?.openPreferences() }
+        panel.makeMenu = { [weak self] in self?.makeMenu() }
         panel.onPeek = { [weak self] entry, row in
             guard let self else { return }
             self.imageIndex.prioritize(entry.id)
@@ -75,7 +91,7 @@ import OSLog
         panel.imageIndex = imageIndex
         historyPreview.imageIndex = imageIndex
         preferences.onRetryImages = { [weak self] in
-            self?.preferences.feedback("已将识别失败的图片加入重试队列")
+            self?.preferences.feedback(L10n.text("labs.queued"))
             self?.imageIndex.retryFailures()
         }
         imageIndex.onChange = { [weak self] in
@@ -106,7 +122,7 @@ import OSLog
             guard let self else { return }
             self.recentImage = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
             self.copyRecent()
-            self.inform("标注图片已复制")
+            self.inform(L10n.text("status.edited"))
         }
         historyPreview.resolve = { [weak self] id in
             self?.clipboard.history.entries.first { $0.id == id }
@@ -144,7 +160,7 @@ import OSLog
             try clipboard.restore(count: preferences.historyLimit, days: preferences.retentionDays)
         } catch {
             let alert = NSAlert(error: error)
-            alert.messageText = "无法读取剪贴板历史，原文件未改动"
+            alert.messageText = L10n.text("status.loadHistory")
             alert.runModal()
             NSApp.terminate(nil)
             return
@@ -155,6 +171,12 @@ import OSLog
         trigger.onToggleHistory = { [weak self] in self?.statusClicked() }
         trigger.onAction = { [weak self] invocation, pid in self?.handleShortcut(invocation, target: pid) }
         trigger.onInteraction = { [weak self] in self?.cancelRouting() }
+        windowMouseMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.otherMouseDown, .otherMouseUp, .otherMouseDragged, .leftMouseDown, .rightMouseDown, .keyDown]
+        ) { [weak self] event in
+            self?.handleWindowClick(event)
+            return event
+        }
         startMonitoring()
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.reconcilePermissions() }
@@ -209,16 +231,16 @@ import OSLog
 
     private func selectHistory(_ id: UUID, inverse: Bool) {
         let paste = preferences.pasteByDefault != inverse
-        guard clipboard.select(id) else { shortcutFeedback.showHint("复制失败，记录可能已移除"); return }
+        guard clipboard.select(id) else { shortcutFeedback.showHint(L10n.text("status.noItem")); return }
         let count = NSPasteboard.general.changeCount
         shortcutPanel.dismiss()
         guard paste else { shortcutFeedback.showCopied(); return }
         guard permissionsReady else {
-            shortcutFeedback.showHint("已复制，直接粘贴需要辅助功能权限")
+            shortcutFeedback.showHint(L10n.text("status.pasteAccess"))
             return
         }
         guard let pid = historyTarget, pid > 0, pid != ProcessInfo.processInfo.processIdentifier else {
-            shortcutFeedback.showHint("已复制，未找到粘贴目标")
+            shortcutFeedback.showHint(L10n.text("status.pasteTarget"))
             return
         }
         // Give the non-activating panel's field editor time to relinquish focus.
@@ -227,14 +249,14 @@ import OSLog
             guard !self.shortcutPanel.isPresented, !self.preferencesWindow.isKey,
                   NSPasteboard.general.changeCount == count,
                   self.performShortcut(.paste, target: pid) else {
-                self.shortcutFeedback.showHint("目标或剪贴板已变化，未粘贴")
+                self.shortcutFeedback.showHint(L10n.text("status.pasteChanged"))
                 return
             }
         }
     }
 
     private func refresh() {
-        status.button?.toolTip = "\(AppIdentity.displayName) · \(preferences.binding(.panel).displayName) 打开历史\n\(message)"
+        status.button?.toolTip = L10n.format("menu.tooltip", AppIdentity.displayName, preferences.binding(.panel).displayName, message)
     }
 
     private func inform(_ text: String) { message = text; refresh() }
@@ -252,8 +274,47 @@ import OSLog
     }
 
     private func updateSuspension() {
+        resetWindowClicks()
         trigger.suspended = capture.active || captureTask != nil || historyPreview.window?.isKeyWindow == true ||
             desktopPins.isEditing || shortcutPanel.isPresented || preferencesWindow?.isKey == true
+    }
+
+    private func resetWindowClicks() {
+        middleDown = nil
+        windowClicks.cancel()
+    }
+
+    // Global shortcuts stay suspended while editing settings or searching history.
+    // Only a completed capture gesture in one of these windows is handled locally.
+    private func handleWindowClick(_ event: NSEvent) {
+        guard event.type == .otherMouseDown || event.type == .otherMouseUp || event.type == .otherMouseDragged,
+              event.buttonNumber == 2, let window = event.window,
+              preferencesWindow.owns(window) || (window === shortcutPanel && shortcutPanel.isPresented),
+              NSApp.modalWindow == nil, !capture.active, captureTask == nil, !desktopPins.isEditing,
+              preferences.recording == nil, !preferences.trying, monitoringWanted,
+              preferences.profile[.capture].binding == .mouse(2),
+              preferences.profile[.capture].mode == .doublePress else {
+            resetWindowClicks()
+            return
+        }
+        if event.type == .otherMouseDown {
+            if middleDown != nil { resetWindowClicks() }
+            middleDown = event
+            return
+        }
+        guard let down = middleDown, down.windowNumber == event.windowNumber,
+              event.timestamp - down.timestamp <= windowClicks.interval,
+              hypot(event.locationInWindow.x - down.locationInWindow.x,
+                    event.locationInWindow.y - down.locationInWindow.y) <= windowClicks.tolerance else {
+            resetWindowClicks()
+            return
+        }
+        guard event.type == .otherMouseUp else { return }
+        middleDown = nil
+        guard let id = Int32(exactly: window.windowNumber), id > 0,
+              windowClicks.press(at: down.timestamp, point: down.locationInWindow, target: id) != nil else { return }
+        cancelRouting()
+        beginCapture(including: window)
     }
 
     private func reconcilePermissions() {
@@ -279,9 +340,14 @@ import OSLog
         trigger.profile = preferences.profile
         updateSuspension()
         lastPermissionsReady = permissionsReady
-        guard lastPermissionsReady else { inform("需要辅助功能权限才能使用快捷键"); return }
-        guard monitoringWanted else { inform("已暂停"); return }
-        inform(trigger.start() ? "已启用" : "快捷键监听启动失败")
+        if lastPermissionsReady && monitoringWanted { trigger.start() }
+        showMonitoringStatus()
+    }
+
+    private func showMonitoringStatus() {
+        guard lastPermissionsReady else { inform(L10n.text("status.needAccess")); return }
+        guard monitoringWanted else { inform(L10n.text("status.paused")); return }
+        inform(trigger.running ? L10n.text("status.enabled") : L10n.text("status.listenerFailed"))
     }
 
     @objc private func toggle() {
@@ -292,22 +358,22 @@ import OSLog
 
     private func makeMenu() -> NSMenu {
         let menu = NSMenu()
-        add("偏好设置…", #selector(openPreferences), to: menu)
+        add(L10n.text("menu.settings"), #selector(openPreferences), to: menu)
         if !desktopPins.isEmpty {
             menu.addItem(.separator())
-            add(desktopPins.isHidden ? "显示全部贴图" : "隐藏全部贴图", #selector(togglePins), to: menu)
+            add(desktopPins.isHidden ? L10n.text("menu.showPins") : L10n.text("menu.hidePins"), #selector(togglePins), to: menu)
             if desktopPins.hasClickThrough {
-                add("恢复贴图鼠标交互", #selector(restorePins), to: menu)
+                add(L10n.text("menu.restorePins"), #selector(restorePins), to: menu)
             }
-            add("关闭全部贴图", #selector(closePins), to: menu)
+            add(L10n.text("menu.closePins"), #selector(closePins), to: menu)
             menu.addItem(.separator())
         }
-        add(preferences.paused ? "继续记录" : "暂停记录", #selector(toggleHistory), to: menu)
-        add(trigger.running ? "暂停快捷键" : "启用快捷键", #selector(toggle), to: menu)
-        if recentImage != nil { add("复制最近截图", #selector(copyRecent), to: menu) }
-        if !permissionsReady { add("开启辅助功能权限…", #selector(requestAccessibilityPermission), to: menu) }
-        if !CGPreflightScreenCaptureAccess() { add("开启屏幕录制权限…", #selector(requestScreenCapturePermission), to: menu) }
-        menu.addItem(.separator()); add("退出 \(AppIdentity.displayName)", #selector(quit), to: menu)
+        add(preferences.paused ? L10n.text("menu.resume") : L10n.text("menu.pause"), #selector(toggleHistory), to: menu)
+        add(trigger.running ? L10n.text("menu.pauseKeys") : L10n.text("menu.enableKeys"), #selector(toggle), to: menu)
+        if recentImage != nil { add(L10n.text("menu.copyRecent"), #selector(copyRecent), to: menu) }
+        if !permissionsReady { add(L10n.text("menu.accessibility"), #selector(requestAccessibilityPermission), to: menu) }
+        if !CGPreflightScreenCaptureAccess() { add(L10n.text("menu.screen"), #selector(requestScreenCapturePermission), to: menu) }
+        menu.addItem(.separator()); add(L10n.format("menu.quit", AppIdentity.displayName), #selector(quit), to: menu)
         return menu
     }
     @discardableResult private func add(_ title: String, _ action: Selector, to menu: NSMenu) -> NSMenuItem {
@@ -325,7 +391,7 @@ import OSLog
         guard preferences.desktopPinsEnabled, let entry = historyPreview.resolve?(id),
               case .image(let data, _) = entry.content,
               let image = NSImage(data: data)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-            shortcutFeedback.showHint("无法打开这张图片")
+            shortcutFeedback.showHint(L10n.text("status.openImage"))
             return
         }
         shortcutPanel.dismiss()
@@ -336,16 +402,19 @@ import OSLog
     @objc private func restorePins() { shortcutPanel.dismiss(); desktopPins.restoreInteraction() }
     @objc private func closePins() { shortcutPanel.dismiss(); desktopPins.closeAll() }
 
-    private func beginCapture(delay: Duration = .zero) {
+    private func beginCapture(delay: Duration = .zero, including window: NSWindow? = nil) {
         guard !capture.active, captureTask == nil else { return }
         guard CGPreflightScreenCaptureAccess() else {
             shortcutPanel.dismiss()
-            showShortcutHint("请在菜单中开启屏幕录制权限", outcome: "capture-permission-required")
+            showShortcutHint(L10n.text("status.screen"), outcome: "capture-permission-required")
             return
         }
         recordGestureOutcome("capture-shortcut-started")
         shortcutFeedback.hide()
-        shortcutPanel.dismiss()
+        // Keep a deliberately targeted history panel on screen until the snapshot is taken.
+        let keepPanel = window === shortcutPanel
+        let windowID = window.flatMap { CGWindowID(exactly: $0.windowNumber) }
+        if !keepPanel { shortcutPanel.dismiss() }
         captureGeneration &+= 1
         let generation = captureGeneration
         captureTask = Task { [weak self] in
@@ -361,28 +430,29 @@ import OSLog
             do {
                 if delay > .zero { try await Task.sleep(for: delay) }
                 try Task.checkCancellation()
-                let frames = try await capture.captureScreens()
+                let frames = try await capture.captureScreens(including: windowID)
                 try Task.checkCancellation()
                 guard generation == captureGeneration else { return }
+                if keepPanel { shortcutPanel.dismiss() }
                 capture.show(frames, allowPin: preferences.desktopPinsEnabled) { [weak self] outcome in
                     guard let self, generation == self.captureGeneration else { return }
                     self.updateSuspension()
                     switch outcome {
                     case .cancelled:
-                        self.inform("已取消")
+                        self.inform(L10n.text("status.cancelled"))
                     case .pin(let image):
                         self.desktopPins.show(image)
-                        self.inform("已贴到桌面")
+                        self.inform(L10n.text("status.pinned"))
                     case .copy(let image):
                         self.recentImage = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
-                        self.copyRecent(); self.inform("截图已复制")
+                        self.copyRecent(); self.inform(L10n.text("status.screenshot"))
                         NSSound(named: "Pop")?.play()
                     }
                 }
                 recordGestureOutcome("capture-overlay-shown")
             } catch {
                 guard generation == captureGeneration, !Task.isCancelled else { return }
-                showShortcutHint("截图失败，双击重试", outcome: "capture-failed")
+                showShortcutHint(L10n.text("status.captureFailed"), outcome: "capture-failed")
                 gestureLog.error("ScreenCaptureKit error \((error as NSError).code, privacy: .public)")
             }
         }
@@ -390,7 +460,7 @@ import OSLog
             do { try await Task.sleep(for: .seconds(8)) } catch { return }
             guard let self, generation == captureGeneration, captureTask != nil else { return }
             cancelCapture()
-            showShortcutHint("截图超时，双击重试", outcome: "capture-timed-out")
+            showShortcutHint(L10n.text("status.timeout"), outcome: "capture-timed-out")
         }
         updateSuspension()
     }
@@ -421,30 +491,35 @@ import OSLog
                 if NSPasteboard.general.setString(text, forType: .string) {
                     clipboard.poll()
                     recordGestureOutcome("selected-text-copied")
-                    inform("已复制选中文字")
+                    inform(L10n.text("status.selection"))
                     shortcutFeedback.showCopied()
                 } else {
-                    finishSharedShortcut(actions, target: pid, hint: "复制失败，请重试", outcome: "copy-write-failed")
+                    finishSharedShortcut(actions, target: pid, hint: L10n.text("status.copyFailed"), outcome: "copy-write-failed")
                 }
             case .copyFocused(let input):
                 if !(await input.isFocused()) || Task.isCancelled || !performShortcut(.copy, target: pid) {
-                    finishSharedShortcut(actions, target: pid, hint: "点一下选区所在的控件，再试复制",
+                    finishSharedShortcut(actions, target: pid, hint: L10n.text("status.copyFocus"),
                                          outcome: "copy-focus-unconfirmed")
                 }
             case .unknownSelection:
-                finishSharedShortcut(actions, target: pid, hint: "无法确认选区，可使用独立粘贴键",
+                finishSharedShortcut(actions, target: pid, hint: L10n.text("status.unknownSelection"),
                                      outcome: "shared-shortcut-selection-unknown")
             case .paste(let input):
                 guard !(NSPasteboard.general.types?.isEmpty ?? true) else {
-                    finishSharedShortcut(actions, target: pid, hint: "剪贴板为空", outcome: "paste-clipboard-empty")
+                    finishSharedShortcut(actions, target: pid, hint: L10n.text("status.empty"), outcome: "paste-clipboard-empty")
                     return
                 }
-                if !(await input.focusForEditing()) || Task.isCancelled || !performShortcut(.paste, target: pid) {
-                    finishSharedShortcut(actions, target: pid, hint: "点一下目标输入框，再试粘贴",
+                let readiness = await input.prepareForPaste()
+                guard !Task.isCancelled else { return }
+                if readiness == .unsafeSelection {
+                    finishSharedShortcut(actions, target: pid, hint: L10n.text("status.unknownSelection"),
+                                         outcome: "shared-shortcut-selection-changed")
+                } else if readiness != .ready || !performShortcut(.paste, target: pid) {
+                    finishSharedShortcut(actions, target: pid, hint: L10n.text("status.pasteFocus"),
                                          outcome: "paste-focus-unconfirmed")
                 }
             case .unavailable:
-                finishSharedShortcut(actions, target: pid, hint: "当前位置没有匹配的复制或粘贴动作",
+                finishSharedShortcut(actions, target: pid, hint: L10n.text("status.unsupported"),
                                      outcome: "shared-shortcut-no-match")
             }
         }
@@ -471,11 +546,11 @@ import OSLog
         case .copy:
             guard postShortcut(key: 8, to: pid) else { return false } // C
             recordGestureOutcome("copy-shortcut-posted")
-            inform("已发送复制")
+            inform(L10n.text("status.sentCopy"))
         case .paste:
             guard postShortcut(key: 9, to: pid) else { return false } // V
             recordGestureOutcome("paste-shortcut-posted")
-            inform("已发送粘贴")
+            inform(L10n.text("status.sentPaste"))
         case .capture:
             beginCapture()
         }
@@ -488,11 +563,11 @@ import OSLog
     private func copyImage(_ image: NSImage) {
         guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
               let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else {
-            shortcutFeedback.showHint("无法转换图片")
+            shortcutFeedback.showHint(L10n.text("status.convertImage"))
             return
         }
         NSPasteboard.general.clearContents()
-        guard NSPasteboard.general.setData(png, forType: .png) else { inform("复制失败，请重试"); return }
+        guard NSPasteboard.general.setData(png, forType: .png) else { inform(L10n.text("status.copyFailed")); return }
         if let tiff = image.tiffRepresentation { NSPasteboard.general.setData(tiff, forType: .tiff) }
         clipboard.poll(source: AppIdentity.displayName)
         shortcutFeedback.showCopied()
@@ -524,7 +599,7 @@ import OSLog
     @objc private func requestScreenCapturePermission() {
         shortcutPanel.dismiss()
         guard !CGPreflightScreenCaptureAccess() else { return }
-        inform("请先授予屏幕录制权限")
+        inform(L10n.text("status.needScreen"))
         _ = CGRequestScreenCaptureAccess()
         openSettings("Privacy_ScreenCapture")
     }
@@ -535,6 +610,7 @@ import OSLog
     @objc private func quit() { NSApp.terminate(nil) }
     func applicationWillTerminate(_ notification: Notification) {
         permissionTimer?.invalidate()
+        if let windowMouseMonitor { NSEvent.removeMonitor(windowMouseMonitor) }
         cancelRouting()
         cancelCapture()
         trigger.stop()
