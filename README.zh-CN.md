@@ -1,6 +1,6 @@
 <img src="apps/handy-pick/Resources/AppIcon.png" width="80" alt="随取图标">
 
-# 随取 · handypick
+# 随取 · HandyPick
 
 **复制、粘贴、截图，顺手一点。**
 

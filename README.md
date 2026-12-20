@@ -1,6 +1,6 @@
-<img src="apps/handy-pick/Resources/AppIcon.png" width="80" alt="handypick icon">
+<img src="apps/handy-pick/Resources/AppIcon.png" width="80" alt="HandyPick icon">
 
-# handypick
+# HandyPick
 
 **Copy, paste, and capture. A little easier.**
 
@@ -28,6 +28,6 @@ Lives quietly in your menu bar. No account needed. History stays in memory by de
 
 ## Get started
 
-Open the DMG, drag handypick into Applications, and launch it. Allow Screen Recording and Accessibility when prompted, then try a middle-button double-click.
+Open the DMG, drag HandyPick into Applications, and launch it. Allow Screen Recording and Accessibility when prompted, then try a middle-button double-click.
 
 [Usage & development reference (中文)](docs/reference.zh-CN.md) · [Build from source](apps/handy-pick/README.md)

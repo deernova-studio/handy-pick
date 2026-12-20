@@ -8,6 +8,6 @@ stage=$(mktemp -d "${TMPDIR:-/tmp}/quick-snap-dmg.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 ditto "$app" "$stage/HandyPick.app"
 ln -s /Applications "$stage/Applications"
-hdiutil create -ov -format UDZO -volname '随取 handypick' -srcfolder "$stage" "$dmg"
+hdiutil create -ov -format UDZO -volname '随取 HandyPick' -srcfolder "$stage" "$dmg"
 hdiutil verify "$dmg"
 echo "$dmg"

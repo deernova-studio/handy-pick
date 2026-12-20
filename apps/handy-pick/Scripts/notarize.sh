@@ -90,7 +90,7 @@ if [ ! -f "$DMG" ]; then
   mkdir -p "$STAGING/volume"
   ditto "$APP" "$STAGING/volume/HandyPick.app"
   ln -s /Applications "$STAGING/volume/Applications"
-  hdiutil create -volname '随取 handypick' -srcfolder "$STAGING/volume" -format UDZO "$STAGING/$DMG_NAME"
+  hdiutil create -volname '随取 HandyPick' -srcfolder "$STAGING/volume" -format UDZO "$STAGING/$DMG_NAME"
   KEYCHAIN_ARGS=()
   if [ -n "${SIGNING_KEYCHAIN:-}" ]; then KEYCHAIN_ARGS=(--keychain "$SIGNING_KEYCHAIN"); fi
   codesign --sign "$IDENTITY" "${KEYCHAIN_ARGS[@]}" --timestamp "$STAGING/$DMG_NAME"

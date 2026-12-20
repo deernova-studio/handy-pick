@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "QuickSnap",
+    name: "HandyPick",
     platforms: [.macOS(.v14)],
     products: [.executable(name: "QuickSnap", targets: ["QuickSnap"])],
     targets: [
