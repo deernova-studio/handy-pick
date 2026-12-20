@@ -161,6 +161,8 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
     var onPin: ((UUID) -> Void)?
     var onRemove: ((UUID) -> Void)?
     var onPreview: ((UUID) -> Void)?
+    var onDesktopPin: ((UUID) -> Void)?
+    var imageIndex: ImageTextIndex?
     var onClear: (() -> Void)?
     var onSizeChange: ((NSSize) -> Void)?
     var onPeek: ((ClipboardHistory.Entry, NSRect) -> Void)?
@@ -288,7 +290,7 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         searchField.frame = NSRect(x: 10, y: 10, width: w - 54, height: 30)
         gearButton.frame = NSRect(x: w - 38, y: 11, width: 28, height: 28)
         segmented.frame = NSRect(x: 10, y: 47, width: segmented.frame.width, height: 24)
-        countLabel.frame = NSRect(x: w - 102, y: 51, width: 90, height: 16)
+        countLabel.frame = NSRect(x: w - 148, y: 51, width: 136, height: 16)
         topLine.frame = NSRect(x: 0, y: Metrics.top - 1, width: w, height: 1)
         scroll.frame = NSRect(x: 0, y: Metrics.top, width: w, height: listHeight)
         emptyLabel.frame = NSRect(x: 24, y: Metrics.top + (listHeight - 18) / 2, width: w - 48, height: 18)
@@ -304,6 +306,17 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         let alive = Set(entries.map(\.id))
         pixelSizes = pixelSizes.filter { alive.contains($0.key) }
         if (viewIfLoaded?.window as? ShortcutPanel)?.isPresented == true { reload(keepSelection: true) }
+    }
+
+    func imageIndexDidChange() {
+        guard !query.isEmpty, filter != 2, (viewIfLoaded?.window as? ShortcutPanel)?.isPresented == true else { return }
+        let words = searchWords
+        // Avoid rebuilding rows and dismissing the hover card for every unrelated image.
+        if entries.filter({ matches($0, words) }).map(\.id) == orderedIDs {
+            updateResultStatus()
+        } else {
+            reload(keepSelection: true)
+        }
     }
 
     func limitHeight(to available: CGFloat) {
@@ -430,7 +443,7 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         reload(keepSelection: false)
     }
 
-    private func tokens() -> [String] {
+    var searchWords: [String] {
         query.split(whereSeparator: { $0.isWhitespace }).map(String.init)
     }
 
@@ -446,18 +459,19 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         return tokens.allSatisfy { token in
             source.range(of: token, options: .caseInsensitive) != nil
                 || text?.range(of: token, options: .caseInsensitive) != nil
-                || (text == nil && "图片".contains(token))
+                || (text == nil && ("图片".contains(token) ||
+                    imageIndex?.lines(for: entry.id).contains(where: { $0.matches(token) }) == true))
         }
     }
 
     /// 单行显示：有搜索词时从命中位置附近截取。
-    private func displayText(_ text: String, _ tokens: [String]) -> String {
+    private func displayText(_ text: String, _ tokens: [String], context: Int = 12) -> String {
         var start = text.startIndex
         var lead = ""
         for token in tokens {
             guard let hit = text.range(of: token, options: .caseInsensitive) else { continue }
-            if text.distance(from: text.startIndex, to: hit.lowerBound) > 24 {
-                start = text.index(hit.lowerBound, offsetBy: -12)
+            if text.distance(from: text.startIndex, to: hit.lowerBound) > context * 2 {
+                start = text.index(hit.lowerBound, offsetBy: -context)
                 lead = "…"
             }
             break
@@ -482,7 +496,7 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         guard isViewLoaded else { return }
         cancelPeek()
         hoverID = nil
-        let words = tokens()
+        let words = searchWords
         let oldIndex = visible.firstIndex { $0.id == selectedID } ?? 0
         visible = entries.filter { matches($0, words) }
         if !keepSelection {
@@ -508,6 +522,11 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
                 title = size.isEmpty ? "图片" : "图片 \(size)"
                 height = 66
                 if grid, entry.source == nil, !size.isEmpty { sub = size }
+                if let hit = imageIndex?.matchingLines(for: entry.id, words: words).first {
+                    let snippet = displayText(hit.text, words, context: grid ? 1 : 4)
+                    if grid { sub = snippet }
+                    else { title = snippet; sub = "图片文字 · " + sub }
+                }
             }
             let frame = grid
                 ? NSRect(x: Metrics.inset + CGFloat(index % 3) * tileW, y: Metrics.inset + CGFloat(index / 3) * tileH, width: tileW, height: tileH)
@@ -521,15 +540,29 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         let contentHeight = grid ? Metrics.inset * 2 + CGFloat((visible.count + 2) / 3) * tileH : y + Metrics.inset - 1
         doc.frame = NSRect(x: 0, y: 0, width: Metrics.width, height: visible.isEmpty ? 0 : contentHeight)
 
-        countLabel.stringValue = "\(visible.count) 条"
+        updateResultStatus()
         updateHints()
         clearButton.isEnabled = entries.contains { !$0.pinned }
+        updateSize()
+    }
+
+    private func updateResultStatus() {
+        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        let searchesImages = filter != 2 && !trimmed.isEmpty
+        let pending = searchesImages && (imageIndex?.remaining ?? 0) > 0
+        let incomplete = searchesImages && (imageIndex?.failedCount ?? 0) > 0 && entries.contains {
+            (filter != 3 || $0.pinned) && imageIndex?.recognitionFailed(for: $0.id) == true
+        }
+        let status = pending ? "识别中 · " : (incomplete ? "识别不全 · " : "")
+        countLabel.stringValue = status + "\(visible.count) 条"
         emptyLabel.isHidden = !visible.isEmpty
         if visible.isEmpty {
-            let trimmed = query.trimmingCharacters(in: .whitespaces)
-            emptyLabel.stringValue = !trimmed.isEmpty ? "没有匹配“\(trimmed)”的记录" : filter == 3 ? "还没有固定的记录" : entries.isEmpty ? "暂无记录，复制的内容会出现在这里" : "这个分类下暂无记录"
+            if pending { emptyLabel.stringValue = "正在识别图片文字…" }
+            else if incomplete { emptyLabel.stringValue = "部分图片识别失败，请在「偏好设置 → 实验室」重试" }
+            else if !trimmed.isEmpty { emptyLabel.stringValue = "没有匹配“\(trimmed)”的记录" }
+            else if filter == 3 { emptyLabel.stringValue = "还没有固定的记录" }
+            else { emptyLabel.stringValue = entries.isEmpty ? "暂无记录，复制的内容会出现在这里" : "这个分类下暂无记录" }
         }
-        updateSize()
     }
 
     private func updateSize() {
@@ -659,13 +692,16 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         select(id)
         cancelPeek()
         let menu = NSMenu()
-        let items: [(String, Selector)] = [
+        var items: [(String, Selector)] = [
             (entry.pinned ? "取消固定" : "固定", #selector(menuPin(_:))),
-            (entry.textValue == nil ? "打开预览（OCR 与标注）…" : "查看完整内容…", #selector(menuPreview(_:))),
-            ("删除", #selector(menuRemove(_:)))
+            (entry.textValue == nil ? "打开预览（OCR 与标注）…" : "查看完整内容…", #selector(menuPreview(_:)))
         ]
+        if entry.textValue == nil, onDesktopPin != nil {
+            items.append(("贴到桌面", #selector(menuDesktopPin(_:))))
+        }
+        items.append(("删除", #selector(menuRemove(_:))))
         for (index, item) in items.enumerated() {
-            if index == 2 { menu.addItem(.separator()) }
+            if index == items.count - 1 { menu.addItem(.separator()) }
             let menuItem = NSMenuItem(title: item.0, action: item.1, keyEquivalent: "")
             menuItem.target = self
             menuItem.representedObject = id
@@ -676,6 +712,7 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
 
     @objc private func menuPin(_ sender: NSMenuItem) { if let id = sender.representedObject as? UUID { onPin?(id) } }
     @objc private func menuPreview(_ sender: NSMenuItem) { if let id = sender.representedObject as? UUID { onPreview?(id) } }
+    @objc private func menuDesktopPin(_ sender: NSMenuItem) { if let id = sender.representedObject as? UUID { onDesktopPin?(id) } }
     @objc private func menuRemove(_ sender: NSMenuItem) { if let id = sender.representedObject as? UUID { onRemove?(id) } }
     @objc private func pinTapped(_ sender: NSButton) { if let row = sender.superview as? ItemView { onPin?(row.entryID) } }
     @objc private func menuTapped(_ sender: NSButton) { cancelPeek(); onMenu?(sender) }

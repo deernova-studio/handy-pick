@@ -12,6 +12,8 @@ import OSLog
     private let shortcutFeedback = ShortcutFeedback()
     private let clipboard = ClipboardMonitor()
     private let historyPreview = HistoryPreview()
+    private let desktopPins = DesktopPins()
+    private let imageIndex = ImageTextIndex()
     private var recentImage: NSImage?
     private var routingTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
@@ -64,15 +66,36 @@ import OSLog
         }
         panel.onPeek = { [weak self] entry, row in
             guard let self else { return }
+            self.imageIndex.prioritize(entry.id)
             self.peek.show(entry, at: row, nextTo: self.shortcutPanel)
         }
         panel.onHidePeek = { [weak self] animated in self?.peek.hide(animated: animated) }
         panel.onPin = { [weak self] in self?.preferences.togglePin($0) }
         panel.onSizeChange = { [weak self] size in self?.shortcutPanel.resize(to: size) }
+        panel.imageIndex = imageIndex
+        historyPreview.imageIndex = imageIndex
+        preferences.onRetryImages = { [weak self] in
+            self?.preferences.feedback("已将识别失败的图片加入重试队列")
+            self?.imageIndex.retryFailures()
+        }
+        imageIndex.onChange = { [weak self] in
+            guard let self else { return }
+            self.preferences.updateImageSearch(self.imageIndex)
+            self.panel.imageIndexDidChange()
+        }
+        imageIndex.onError = { [weak self] in self?.preferences.feedback($0, error: true) }
         clipboard.onChange = { [weak self] entries in
-            self?.preferences.updateHistory(entries)
-            self?.panel.updateHistory(entries)
-            self?.historyPreview.retainOnly(Set(entries.map(\.id)))
+            guard let self else { return }
+            self.preferences.updateHistory(entries)
+            self.imageIndex.update(entries, enabled: self.preferences.imageSearchEnabled)
+            self.panel.updateHistory(entries)
+            let ids = Set(entries.map(\.id))
+            self.historyPreview.retainOnly(ids)
+            self.desktopPins.retainOnly(ids)
+        }
+        desktopPins.onFocusChange = { [weak self] in self?.updateSuspension() }
+        desktopPins.onCopy = { [weak self] image in
+            self?.copyImage(NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height)))
         }
         historyPreview.onDismiss = { [weak self] in
             guard let self else { return }
@@ -93,13 +116,14 @@ import OSLog
             guard let self, let entry = self.historyPreview.resolve?(id) else { return }
             let position = self.panel.position
             let ids = self.panel.orderedIDs
+            let words = self.panel.searchWords
             let screen = self.shortcutPanel.screen
             self.shortcutPanel.dismiss()
             self.historyPreview.onReturnToList = { [weak self] selected in
                 guard let self, let button = self.status.button else { return }
                 self.shortcutPanel.show(below: button, returningTo: position, selected: selected)
             }
-            self.historyPreview.show(entry, orderedIDs: ids, screen: screen)
+            self.historyPreview.show(entry, orderedIDs: ids, screen: screen, searchWords: words)
             self.updateSuspension()
         }
         panel.onSelect = historyPreview.onSelect
@@ -160,6 +184,15 @@ import OSLog
     }
 
     private func applyPreferences() {
+        imageIndex.update(clipboard.history.entries, enabled: preferences.imageSearchEnabled)
+        if preferences.desktopPinsEnabled {
+            panel.onDesktopPin = { [weak self] id in self?.pinHistoryImage(id) }
+            historyPreview.onDesktopPin = { [weak self] image, id in self?.desktopPins.show(image, sourceID: id) }
+        } else {
+            panel.onDesktopPin = nil
+            historyPreview.onDesktopPin = nil
+            desktopPins.closeAll()
+        }
         panel.pasteByDefault = preferences.pasteByDefault
         historyPreview.pasteByDefault = preferences.pasteByDefault
         panel.hoverDelay = preferences.hoverEnabled ? Double(preferences.hoverDelay) / 1000 : nil
@@ -220,7 +253,7 @@ import OSLog
 
     private func updateSuspension() {
         trigger.suspended = capture.active || captureTask != nil || historyPreview.window?.isKeyWindow == true ||
-            shortcutPanel.isPresented || preferencesWindow?.isKey == true
+            desktopPins.isEditing || shortcutPanel.isPresented || preferencesWindow?.isKey == true
     }
 
     private func reconcilePermissions() {
@@ -260,6 +293,15 @@ import OSLog
     private func makeMenu() -> NSMenu {
         let menu = NSMenu()
         add("偏好设置…", #selector(openPreferences), to: menu)
+        if !desktopPins.isEmpty {
+            menu.addItem(.separator())
+            add(desktopPins.isHidden ? "显示全部贴图" : "隐藏全部贴图", #selector(togglePins), to: menu)
+            if desktopPins.hasClickThrough {
+                add("恢复贴图鼠标交互", #selector(restorePins), to: menu)
+            }
+            add("关闭全部贴图", #selector(closePins), to: menu)
+            menu.addItem(.separator())
+        }
         add(preferences.paused ? "继续记录" : "暂停记录", #selector(toggleHistory), to: menu)
         add(trigger.running ? "暂停快捷键" : "启用快捷键", #selector(toggle), to: menu)
         if recentImage != nil { add("复制最近截图", #selector(copyRecent), to: menu) }
@@ -278,6 +320,21 @@ import OSLog
     }
 
     @objc private func toggleHistory() { preferences.setPaused(!preferences.paused) }
+
+    private func pinHistoryImage(_ id: UUID) {
+        guard preferences.desktopPinsEnabled, let entry = historyPreview.resolve?(id),
+              case .image(let data, _) = entry.content,
+              let image = NSImage(data: data)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            shortcutFeedback.showHint("无法打开这张图片")
+            return
+        }
+        shortcutPanel.dismiss()
+        desktopPins.show(image, sourceID: id)
+    }
+
+    @objc private func togglePins() { shortcutPanel.dismiss(); desktopPins.toggleHidden() }
+    @objc private func restorePins() { shortcutPanel.dismiss(); desktopPins.restoreInteraction() }
+    @objc private func closePins() { shortcutPanel.dismiss(); desktopPins.closeAll() }
 
     private func beginCapture(delay: Duration = .zero) {
         guard !capture.active, captureTask == nil else { return }
@@ -307,13 +364,20 @@ import OSLog
                 let frames = try await capture.captureScreens()
                 try Task.checkCancellation()
                 guard generation == captureGeneration else { return }
-                capture.show(frames) { [weak self] image in
+                capture.show(frames, allowPin: preferences.desktopPinsEnabled) { [weak self] outcome in
                     guard let self, generation == self.captureGeneration else { return }
                     self.updateSuspension()
-                    guard let image else { self.inform("已取消"); return }
-                    self.recentImage = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
-                    self.copyRecent(); self.inform("截图已复制")
-                    NSSound(named: "Pop")?.play()
+                    switch outcome {
+                    case .cancelled:
+                        self.inform("已取消")
+                    case .pin(let image):
+                        self.desktopPins.show(image)
+                        self.inform("已贴到桌面")
+                    case .copy(let image):
+                        self.recentImage = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+                        self.copyRecent(); self.inform("截图已复制")
+                        NSSound(named: "Pop")?.play()
+                    }
                 }
                 recordGestureOutcome("capture-overlay-shown")
             } catch {
@@ -419,11 +483,17 @@ import OSLog
     }
 
     @objc private func copyRecent() {
-        guard let recentImage, let cg = recentImage.cgImage(forProposedRect: nil, context: nil, hints: nil),
-              let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else { return }
+        if let recentImage { copyImage(recentImage) }
+    }
+    private func copyImage(_ image: NSImage) {
+        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else {
+            shortcutFeedback.showHint("无法转换图片")
+            return
+        }
         NSPasteboard.general.clearContents()
         guard NSPasteboard.general.setData(png, forType: .png) else { inform("复制失败，请重试"); return }
-        if let tiff = recentImage.tiffRepresentation { NSPasteboard.general.setData(tiff, forType: .tiff) }
+        if let tiff = image.tiffRepresentation { NSPasteboard.general.setData(tiff, forType: .tiff) }
         clipboard.poll(source: AppIdentity.displayName)
         shortcutFeedback.showCopied()
     }
@@ -469,8 +539,14 @@ import OSLog
         cancelCapture()
         trigger.stop()
         historyPreview.dismiss()
+        desktopPins.closeAll()
+        imageIndex.update([], enabled: false)
         clipboard.stop()
     }
+}
+
+if CommandLine.arguments.dropFirst().elementsEqual([ImageTextIndex.workerArgument]) {
+    ImageTextIndex.runWorker()
 }
 
 MainActor.assumeIsolated {

@@ -7,13 +7,14 @@ struct PreferencesView: View {
     private var pane: Pane { model.pane }
 
     enum Pane: String, CaseIterable, Identifiable {
-        case general, keys, history
+        case general, keys, history, labs
         var id: String { rawValue }
         var title: String {
             switch self {
             case .general: return "通用"
             case .keys: return "快捷键"
             case .history: return "历史与隐私"
+            case .labs: return "实验室"
             }
         }
         var symbol: String {
@@ -21,6 +22,7 @@ struct PreferencesView: View {
             case .general: return "gearshape"
             case .keys: return "keyboard"
             case .history: return "clock.arrow.circlepath"
+            case .labs: return "flask"
             }
         }
     }
@@ -35,6 +37,7 @@ struct PreferencesView: View {
                     case .general: generalPane
                     case .keys: keysPane
                     case .history: historyPane
+                    case .labs: labsPane
                     }
                 }
                 .padding(.horizontal, 20)
@@ -285,6 +288,36 @@ struct PreferencesView: View {
             }
             .controlSize(.small)
         }
+    }
+
+    // MARK: 实验室
+
+    @ViewBuilder private var labsPane: some View {
+        PrefGroup {
+            PrefRow("桌面贴图", detail: "从截图工具栏、图片预览或历史记录右键菜单将图片悬浮在桌面上") {
+                Toggle("桌面贴图", isOn: $model.desktopPinsEnabled)
+                    .toggleStyle(.switch).controlSize(.small).labelsHidden()
+            }
+        }
+        caption("拖动移动，滚轮缩放，双击关闭。右键可选字、标注、调节透明度或开启鼠标穿透。在历史面板的齿轮菜单中可恢复交互、隐藏或显示全部。")
+        caption("贴图仅在本次运行中显示。关闭此功能会收起并清除全部贴图，包括尚未确认的标注。")
+        PrefGroup {
+            PrefRow("图片文字搜索", detail: "在本机识别历史图片中的中英文，搜索时可用图片内的文字查找") {
+                Toggle("图片文字搜索", isOn: $model.imageSearchEnabled)
+                    .toggleStyle(.switch).controlSize(.small).labelsHidden()
+            }
+            if model.imageSearchEnabled {
+                rowLine
+                let status = model.imageFailures > 0 ? "有图片需要重试" : "没有待识别的图片"
+                PrefRow(model.imagesRemaining > 0 ? "正在识别，还剩 \(model.imagesRemaining) 张" : status,
+                        detail: model.imageFailures == 0 ? "新图片会在后台自动识别" : "\(model.imageFailures) 张识别失败") {
+                    if model.imageFailures > 0 {
+                        Button("重试失败项") { model.onRetryImages?() }.controlSize(.small)
+                    }
+                }
+            }
+        }
+        caption("识别文字只保存在内存中，删除图片或关闭搜索时清除。开启搜索时会识别历史中已有的图片。")
     }
 
     // MARK: 通用小部件

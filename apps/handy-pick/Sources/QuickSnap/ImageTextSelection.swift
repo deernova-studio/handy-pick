@@ -22,6 +22,21 @@ import OSLog
     var onUndo: (() -> Void)?
     private let quiet: Bool
     var onCancel: (() -> Void)?
+    var searchHighlights: [CGRect] = [] { didSet { needsDisplay = true } }
+
+    // Vision rectangles use a bottom-left origin. Draw over the preview only,
+    // keeping matches out of the original, annotated copies and desktop pins.
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard !searchHighlights.isEmpty else { return }
+        NSColor.systemYellow.withAlphaComponent(0.3).setFill()
+        for box in searchHighlights {
+            let y = isFlipped ? 1 - box.maxY : box.minY
+            let rect = NSRect(x: box.minX * bounds.width, y: y * bounds.height,
+                              width: box.width * bounds.width, height: box.height * bounds.height)
+            NSBezierPath(roundedRect: rect.insetBy(dx: -2, dy: -1), xRadius: 3, yRadius: 3).fill()
+        }
+    }
 
     init(image: CGImage, frame: NSRect, quiet: Bool = false, cached: ImageAnalysis? = nil) {
         self.quiet = quiet
