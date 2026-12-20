@@ -24,7 +24,7 @@ Press ⌥H or click the menu bar icon to open history. Choose Preferences from t
 - **Pick text from pictures.** Open a history image, select words, and copy. Text recognition stays on your Mac.
 - **Find what you copied.** Search by content or source app, pin frequent items and hover for a preview. Select to copy, or hold Option to paste.
 
-Lives quietly in your menu bar. No account needed. Clipboard history stays in memory and clears when the app quits.
+Lives quietly in your menu bar. No account needed. History stays in memory by default, including pins. Preferences lets you opt in to a local, unencrypted history file and set retention limits.
 
 ## Get started
 

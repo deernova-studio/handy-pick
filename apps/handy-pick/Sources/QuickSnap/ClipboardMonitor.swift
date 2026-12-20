@@ -3,14 +3,30 @@ import QuickSnapCore
 
 @MainActor final class ClipboardMonitor {
     private(set) var history = ClipboardHistory()
+    private let store = HistoryStore()
+    var storesLocally: Bool { store.isEnabled }
     var onChange: (([ClipboardHistory.Entry]) -> Void)?
     var onError: ((String) -> Void)?
     private var timer: Timer?
     private var changeCount = 0
     private let pasteboard: NSPasteboard
+    private var nextExpiryCheck = Date.distantPast
     private(set) var paused = false
 
     init(pasteboard: NSPasteboard = .general) { self.pasteboard = pasteboard }
+
+    func restore(count: Int, days: Int) throws {
+        store.reportError = { [weak self] message in self?.onError?(message) }
+        let saved = try store.load()
+        try history.restore(saved)
+        history.setLimits(count: count, days: days)
+        if history.entries.count != saved.count { store.save(history.entries) }
+        onChange?(history.entries)
+    }
+
+    func setLocal(_ enabled: Bool) throws {
+        try store.setEnabled(enabled, entries: history.entries)
+    }
 
     func start() {
         stop()
@@ -22,7 +38,11 @@ import QuickSnapCore
         RunLoop.main.add(timer, forMode: .common)
     }
 
-    func stop() { timer?.invalidate(); timer = nil }
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        store.finish()
+    }
 
     func setPaused(_ enabled: Bool) {
         paused = enabled
@@ -30,6 +50,10 @@ import QuickSnapCore
     }
 
     func poll(source: String? = nil) {
+        if nextExpiryCheck <= Date() {
+            nextExpiryCheck = Date().addingTimeInterval(60)
+            if history.prune() > 0 { changed() }
+        }
         let current = pasteboard.changeCount
         guard current != changeCount else { return }
         changeCount = current
@@ -73,5 +97,13 @@ import QuickSnapCore
         changed()
     }
 
-    private func changed() { onChange?(history.entries) }
+    func setLimits(count: Int, days: Int) {
+        history.setLimits(count: count, days: days)
+        changed()
+    }
+
+    private func changed() {
+        store.save(history.entries)
+        onChange?(history.entries)
+    }
 }
