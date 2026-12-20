@@ -121,7 +121,7 @@ private final class PeekArrow: NSView {
             label.preferredMaxLayoutWidth = inner
             label.frame.size = NSSize(width: inner, height: min(220, max(24, ceil(label.fittingSize.height))))
             body = label
-            details = "\(text.utf8.count.formatted()) 字节"
+            details = text.utf8.count.formatted(.byteCount(style: .file, allowedUnits: .bytes).locale(AppLanguage.selected.locale))
         case .image(let data, let type):
             guard let thumb = HistoryThumbnail.image(for: entry, maxPixel: 740) else { hide(); return }
             let image = NSImageView(image: thumb)
@@ -129,7 +129,7 @@ private final class PeekArrow: NSView {
             image.frame.size = NSSize(width: inner, height: min(232, max(76, inner * thumb.size.height / thumb.size.width)))
             body = image
             details = (type == NSPasteboard.PasteboardType.png.rawValue ? "PNG" : "TIFF") +
-                " · " + ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)
+                " · " + data.count.formatted(.byteCount(style: .file).locale(AppLanguage.selected.locale))
         }
         let height = ceil(body.frame.height + 119)
         let x = isLeft ? parent.frame.minX - gap - arrowSize.width - width : parent.frame.maxX + gap
@@ -150,11 +150,11 @@ private final class PeekArrow: NSView {
             label.frame = NSRect(x: inset, y: y, width: inner, height: 16)
             card.content.addSubview(label)
         }
-        let date: (Date) -> String = { $0.formatted(date: .abbreviated, time: .shortened) }
-        line([entry.source, details, entry.pinned ? "已固定" : nil].compactMap { $0 }.joined(separator: "  ·  "), y: 69, strong: true)
-        line("首次复制    \(date(entry.firstCopiedAt))", y: 49)
-        line("最近复制    \(date(entry.lastCopiedAt))", y: 30)
-        line("已复制 \(entry.copyCount) 次  ·  按空格放大预览", y: 10)
+        let date: (Date) -> String = { $0.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: AppLanguage.selected.locale)) }
+        line([entry.source, details, entry.pinned ? L10n.text("preview.pinned") : nil].compactMap { $0 }.joined(separator: "  ·  "), y: 69, strong: true)
+        line(L10n.format("preview.first", date(entry.firstCopiedAt)), y: 49)
+        line(L10n.format("preview.last", date(entry.lastCopiedAt)), y: 30)
+        line(L10n.format("preview.copies", entry.copyCount), y: 10)
 
         // Keep the arrow on the hovered row even when the card is clamped to a screen edge.
         let reach = 14 + arrowSize.height / 2

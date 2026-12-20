@@ -64,7 +64,7 @@ import QuickSnapCore
             do {
                 try Self.write(entries, to: url)
             } catch {
-                let message = "历史未能保存到本机：\(error.localizedDescription)"
+                let message = L10n.format("status.historySave", error.localizedDescription)
                 DispatchQueue.main.async {
                     guard let self, self.isEnabled else { return }
                     self.reportError?(message)

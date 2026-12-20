@@ -1,9 +1,6 @@
 import CoreGraphics
 import Foundation
-import ImageIO
-import OSLog
 import QuickSnapCore
-import Vision
 import VisionKit
 
 /// On-device text index for history images. Results live in memory only and are
@@ -27,8 +24,8 @@ import VisionKit
         }
     }
 
-    /// Progress or completion, always on the main thread.
-    var onChange: (() -> Void)?
+    /// The completed image ID, or nil for changes to the queue or index as a whole.
+    var onChange: ((UUID?) -> Void)?
     /// Short user-facing message. Never contains clipboard content.
     var onError: ((String) -> Void)?
 
@@ -36,23 +33,7 @@ import VisionKit
     var remaining: Int { queue.count + (isRunningCurrent ? 1 : 0) }
     var failedCount: Int { failed.count }
 
-    private enum Failure: Error, Codable {
-        case decode
-        case vision(String, Int)
-        case worker
-        case timeout
-        case cancelled
-
-        var message: String {
-            switch self {
-            case .decode: return "有一张历史图片无法解码，未能建立文字索引。"
-            case .worker: return "图片识别进程未能完成，可在实验室重试。"
-            case .timeout: return "图片识别超时，可在实验室重试。"
-            case .vision(_, let code): return "图片文字识别失败（错误码 \(code)），可在实验室重试。"
-            case .cancelled: return "图片文字识别已取消。"
-            }
-        }
-    }
+    private let ocr = HistoryOCR()
 
     private var enabled = false
     /// Bumped when the index is switched off, so late results are discarded.
@@ -81,6 +62,10 @@ import VisionKit
     func lines(for id: UUID) -> [Line] { results[id] ?? [] }
 
     func recognitionFailed(for id: UUID) -> Bool { failed.contains(id) }
+
+    func recognitionPending(for id: UUID) -> Bool {
+        live[id] != nil && results[id] == nil && !failed.contains(id)
+    }
 
     func cachedAnalysis(for id: UUID) -> ImageAnalysis? {
         guard let position = recent.firstIndex(where: { $0.id == id }) else { return nil }
@@ -125,9 +110,10 @@ import VisionKit
         if let preferred, live[preferred] == nil { self.preferred = nil }
         failed = failed.filter { live[$0] != nil }
         if let running, live[running.id] == nil { task?.cancel() }
+        if live.isEmpty { ocr.stop() }
         rebuildQueue()
         startNext()
-        if snapshot != before { onChange?() }
+        if snapshot != before { onChange?(nil) }
     }
 
     /// Re-queues only the images whose recognition failed.
@@ -136,7 +122,7 @@ import VisionKit
         failed.removeAll()
         rebuildQueue()
         startNext()
-        onChange?()
+        onChange?(nil)
     }
 
     private func disable() {
@@ -144,6 +130,7 @@ import VisionKit
         enabled = false
         generation += 1
         task?.cancel()
+        ocr.stop()
         task = nil
         results.removeAll()
         recent.removeAll()
@@ -152,7 +139,7 @@ import VisionKit
         live.removeAll()
         order.removeAll()
         queue.removeAll()
-        onChange?()
+        onChange?(nil)
     }
 
     /// History order puts the newest image first, so new copies never wait behind a backlog.
@@ -165,8 +152,7 @@ import VisionKit
         }
     }
 
-    /// Recognizes one image at a time. `running` stays set until that work returns,
-    /// even if it became stale, so two images are never processed in parallel.
+    /// Keep one active request until its result, timeout or cancellation.
     private func startNext() {
         while enabled, running == nil, !queue.isEmpty {
             let id = queue.removeFirst()
@@ -175,14 +161,14 @@ import VisionKit
             running = (id, current)
             let priority: TaskPriority = (id == preferred || id == order.first) ? .userInitiated : .utility
             if id == preferred { preferred = nil }
-            task = Task.detached(priority: priority) { [weak self] in
-                let outcome = await ImageTextIndex.recognize(data)
-                await self?.finish(id, generation: current, outcome: outcome)
+            task = Task(priority: priority) { [weak self, ocr] in
+                let outcome = await ocr.recognize(data)
+                self?.finish(id, generation: current, outcome: outcome)
             }
         }
     }
 
-    private func finish(_ id: UUID, generation finished: Int, outcome: Outcome) {
+    private func finish(_ id: UUID, generation finished: Int, outcome: HistoryOCR.Outcome) {
         running = nil
         if finished == generation {
             task = nil
@@ -195,126 +181,9 @@ import VisionKit
                     failed.insert(id)
                     onError?(failure.message)
                 }
-                onChange?()
+                onChange?(id)
             }
         }
         startNext()
-    }
-
-    private enum Outcome: Codable, Sendable {
-        case success([Line])
-        case failure(Failure)
-    }
-
-    nonisolated private static func recognize(_ data: Data) async -> Outcome {
-        guard !Task.isCancelled else { return .failure(.cancelled) }
-        if ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 27 {
-            // A failed CRImageReader can poison all later requests in that process.
-            let first = await isolatedRequest(data)
-            guard case .failure(.vision("TextRecognition.CRImageReaderError", 1)) = first,
-                  !Task.isCancelled else { return first }
-            Logger(subsystem: "studio.deernova.quick-snap", category: "ocr")
-                .notice("CRImageReaderError 1: retrying once in a fresh process")
-            return await isolatedRequest(data)
-        }
-
-        let request = VNRecognizeTextRequest()
-        return await withTaskCancellationHandler {
-            readLines(data, using: request)
-        } onCancel: {
-            request.cancel()
-        }
-    }
-
-    // Decode one bounded thumbnail. A picture with no text is a valid result.
-    nonisolated private static func readLines(_ data: Data, using request: VNRecognizeTextRequest) -> Outcome {
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 2500
-        ]
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-            return .failure(.decode)
-        }
-        if Task.isCancelled { return .failure(.cancelled) }
-
-        request.recognitionLevel = .accurate
-        request.recognitionLanguages = ["zh-Hans", "en-US"]
-        // Avoid dictionary corrections to identifiers such as "WRF-Hydro".
-        request.usesLanguageCorrection = false
-        do {
-            try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
-        } catch {
-            let reason = error as NSError
-            return .failure(Task.isCancelled ? .cancelled : .vision(reason.domain, reason.code))
-        }
-        let lines = (request.results ?? []).compactMap { observation -> Line? in
-            guard let best = observation.topCandidates(1).first else { return nil }
-            return Line(text: best.string, box: observation.boundingBox)
-        }
-        return .success(lines)
-    }
-}
-
-// Run the same signed executable without constructing NSApplication or starting
-// clipboard monitoring. Each worker sees one image, with pipes in both directions.
-extension ImageTextIndex {
-    nonisolated static let workerArgument = "--recognize-history-image"
-    nonisolated private static let timedOut: Int32 = 124
-
-    nonisolated static func runWorker() -> Never {
-        // A stalled Vision call shouldn't block the serial queue indefinitely.
-        DispatchQueue.global().asyncAfter(deadline: .now() + 30) { _exit(timedOut) }
-        do {
-            guard let data = try FileHandle.standardInput.readToEnd() else { exit(EXIT_FAILURE) }
-            let request = VNRecognizeTextRequest()
-            // Revision 3 can spend tens of seconds compiling on macOS 27.
-            // Revision 2 still supports Simplified Chinese and English in accurate mode.
-            request.revision = VNRecognizeTextRequestRevision2
-            let result = readLines(data, using: request)
-            let encoder = PropertyListEncoder()
-            encoder.outputFormat = .binary
-            try FileHandle.standardOutput.write(contentsOf: encoder.encode(result))
-            exit(EXIT_SUCCESS)
-        } catch {
-            exit(EXIT_FAILURE)
-        }
-    }
-
-    nonisolated private static func isolatedRequest(_ data: Data) async -> Outcome {
-        guard !Task.isCancelled else { return .failure(.cancelled) }
-        guard let executable = Bundle.main.executableURL else { return .failure(.worker) }
-        let child = Process()
-        let input = Pipe()
-        let output = Pipe()
-        child.executableURL = executable
-        child.arguments = [workerArgument]
-        child.standardInput = input
-        child.standardOutput = output
-        let writer = input.fileHandleForWriting
-        // A cancelled child can close its end while an image is being sent.
-        guard fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else { return .failure(.worker) }
-        do {
-            try child.run()
-            return try await withTaskCancellationHandler {
-                try writer.write(contentsOf: data)
-                try writer.close()
-                let response = try output.fileHandleForReading.readToEnd()
-                child.waitUntilExit()
-                guard !Task.isCancelled else { return .failure(.cancelled) }
-                if child.terminationStatus == timedOut { return .failure(.timeout) }
-                guard child.terminationStatus == 0, let response else { return .failure(.worker) }
-                return try PropertyListDecoder().decode(Outcome.self, from: response)
-            } onCancel: {
-                if child.isRunning { child.terminate() }
-            }
-        } catch {
-            if child.isRunning {
-                child.terminate()
-                child.waitUntilExit()
-            }
-            return .failure(Task.isCancelled ? .cancelled : .worker)
-        }
     }
 }

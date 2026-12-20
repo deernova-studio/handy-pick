@@ -11,8 +11,8 @@ enum CaptureFailure: LocalizedError {
     case noDisplay, invalidSelection
     var errorDescription: String? {
         switch self {
-        case .noDisplay: return "没有找到可截图的显示器。"
-        case .invalidSelection: return "选区太小，请重新框选。"
+        case .noDisplay: return L10n.text("capture.display")
+        case .invalidSelection: return L10n.text("capture.selection")
         }
     }
 }
@@ -28,14 +28,15 @@ enum CaptureFailure: LocalizedError {
     private var completion: ((Outcome) -> Void)?
     var active: Bool { !panels.isEmpty }
 
-    func captureScreens() async throws -> [ScreenFrame] {
+    func captureScreens(including windowID: CGWindowID? = nil) async throws -> [ScreenFrame] {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let ownApps = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
+        let included = content.windows.filter { $0.windowID == windowID }
         var result: [ScreenFrame] = []
         for screen in NSScreen.screens {
             guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
                   let display = content.displays.first(where: { $0.displayID == number.uint32Value }) else { continue }
-            let filter = SCContentFilter(display: display, excludingApplications: ownApps, exceptingWindows: [])
+            let filter = SCContentFilter(display: display, excludingApplications: ownApps, exceptingWindows: included)
             let config = SCStreamConfiguration()
             config.width = Int(screen.frame.width * screen.backingScaleFactor)
             config.height = Int(screen.frame.height * screen.backingScaleFactor)

@@ -12,6 +12,10 @@ import AppKit
     /// True while a pin in editing mode owns the keyboard.
     var isEditing: Bool { pins.contains { $0.isEditing && $0.isKeyWindow } }
 
+    func refreshLanguage() {
+        pins.forEach { $0.refreshLanguage() }
+    }
+
     func show(_ image: CGImage, sourceID: UUID? = nil) {
         // Without any screen there is nowhere to place a pin.
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else {
@@ -38,7 +42,7 @@ import AppKit
         }
         pins.append(pin)
         pin.orderFrontRegardless()
-        pin.flash("双击关闭 · 滚轮缩放 · 右键更多")
+        pin.flash(L10n.text("pins.guide"))
     }
 
     func toggleHidden() {
@@ -51,7 +55,7 @@ import AppKit
     func restoreInteraction() {
         for pin in pins where pin.ignoresMouseEvents {
             pin.ignoresMouseEvents = false
-            pin.flash("已恢复鼠标操作")
+            pin.flash(L10n.text("pins.restored"))
         }
     }
 
@@ -85,6 +89,9 @@ private final class PinPanel: NSPanel {
     var onFocusChange: (() -> Void)?
     private var opacity: CGFloat = 1
     private var pinFrame = NSRect.zero
+    private weak var editor: SelectionView?
+    private weak var backButton: NSButton?
+    private weak var editorHint: NSTextField?
 
     override var canBecomeKey: Bool { isEditing }
     override var canBecomeMain: Bool { false }
@@ -142,9 +149,9 @@ private final class PinPanel: NSPanel {
 
     func makeMenu() -> NSMenu {
         let menu = NSMenu()
-        menu.addItem(item("选字与标注…", #selector(beginEditing)))
-        menu.addItem(item("复制图片", #selector(copyImage)))
-        let opacityItem = NSMenuItem(title: "不透明度", action: nil, keyEquivalent: "")
+        menu.addItem(item(L10n.text("pins.edit"), #selector(beginEditing)))
+        menu.addItem(item(L10n.text("action.copyImage"), #selector(copyImage)))
+        let opacityItem = NSMenuItem(title: L10n.text("pins.opacity"), action: nil, keyEquivalent: "")
         let levels = NSMenu()
         for percent in [100, 75, 50, 25] {
             let level = item("\(percent)%", #selector(setOpacity(_:)))
@@ -154,9 +161,9 @@ private final class PinPanel: NSPanel {
         }
         opacityItem.submenu = levels
         menu.addItem(opacityItem)
-        menu.addItem(item("鼠标穿透", #selector(enableClickThrough)))
+        menu.addItem(item(L10n.text("pins.clickThrough"), #selector(enableClickThrough)))
         menu.addItem(.separator())
-        menu.addItem(item("关闭", #selector(closePin)))
+        menu.addItem(item(L10n.text("action.close"), #selector(closePin)))
         return menu
     }
 
@@ -177,7 +184,7 @@ private final class PinPanel: NSPanel {
 
     @objc private func enableClickThrough() {
         ignoresMouseEvents = true
-        flash("已开启鼠标穿透，可从随取菜单恢复")
+        flash(L10n.text("pins.passthrough"))
     }
 
     @objc private func closePin() { onClose?() }
@@ -197,18 +204,18 @@ private final class PinPanel: NSPanel {
         let root = PaperlightSurface(frame: NSRect(origin: .zero, size: size))
         editorView.frame = NSRect(x: 0, y: bar, width: size.width, height: size.height - bar)
         editorView.autoresizingMask = [.width, .height]
-        let back = NSButton(title: "返回贴图", target: self, action: #selector(cancelEditing))
+        let back = NSButton(title: "", target: self, action: #selector(cancelEditing))
         back.bezelStyle = .rounded
         back.controlSize = .small
-        back.sizeToFit()
-        back.frame.origin = NSPoint(x: 14, y: (bar - back.frame.height) / 2 + 2)
-        let tip = NSTextField(labelWithString: "确认后更新贴图并复制")
+        let tip = NSTextField(labelWithString: "")
         tip.font = .systemFont(ofSize: 11.5)
         tip.textColor = .secondaryLabelColor
-        tip.sizeToFit()
-        tip.frame.origin = NSPoint(x: size.width - tip.frame.width - 16, y: (bar - tip.frame.height) / 2 + 2)
         tip.autoresizingMask = [.minXMargin]
         [editorView, back, tip].forEach { root.addSubview($0) }
+        editor = editorView.editor
+        backButton = back
+        editorHint = tip
+        refreshEditorBar()
         editorView.editor.onComplete = { [weak self] edited in self?.endEditing(with: edited) }
 
         isEditing = true
@@ -224,6 +231,23 @@ private final class PinPanel: NSPanel {
         invalidateShadow()
         makeKeyAndOrderFront(nil)
         makeFirstResponder(editorView.editor)
+    }
+
+    func refreshLanguage() {
+        (contentView as? PinView)?.setAccessibilityLabel(L10n.text("labs.pins"))
+        guard isEditing else { return }
+        refreshEditorBar()
+        editor?.refreshLanguage()
+    }
+
+    private func refreshEditorBar() {
+        guard let back = backButton, let tip = editorHint, let root = tip.superview else { return }
+        back.title = L10n.text("pins.back")
+        back.sizeToFit()
+        back.frame.origin = NSPoint(x: 14, y: 20 - back.frame.height / 2)
+        tip.stringValue = L10n.text("pins.confirm")
+        tip.sizeToFit()
+        tip.frame.origin = NSPoint(x: root.bounds.width - tip.frame.width - 16, y: 20 - tip.frame.height / 2)
     }
 
     @objc private func cancelEditing() { endEditing(with: nil) }
@@ -255,7 +279,7 @@ private final class PinView: NSImageView {
         wantsLayer = true
         self.image = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
         imageScaling = .scaleProportionallyUpOrDown
-        setAccessibilityLabel("桌面贴图")
+        setAccessibilityLabel(L10n.text("labs.pins"))
         layer?.cornerRadius = 6
         layer?.masksToBounds = true
         layer?.borderWidth = 0.5

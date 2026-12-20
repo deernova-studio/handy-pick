@@ -224,23 +224,37 @@ final class SelectionView: NSView, NSTextFieldDelegate {
     func makeToolbar() -> PaperlightGlass {
         let bar = PaperlightGlass(frame: NSRect(x: 0, y: 0, width: toolbarContentWidth, height: 44), radius: 22)
         let symbols = ["line.diagonal", "circle", "textformat", "arrow.uturn.backward", "xmark", "checkmark", "text.viewfinder", "rectangle", "arrow.up.right", "rectangle.on.rectangle"]
-        let labels = ["划线", "画圈", "文字", "撤销", "取消", editsWholeImage ? "复制图片" : "复制截图", "识别并选取文字", "方框", "箭头", "贴到桌面"]
         var items = [0, 7, 1, 8, 2]
         if !editsWholeImage { items.append(6) }
         if onDesktopPin != nil { items.append(9) }
         items += [3, 4, 5]
         for (position, index) in items.enumerated() {
-            let button = PaperlightButton(image: NSImage(systemSymbolName: symbols[index], accessibilityDescription: labels[index])!, target: self, action: #selector(toolbarClicked(_:)))
+            let button = PaperlightButton(image: NSImage(systemSymbolName: symbols[index], accessibilityDescription: nil)!, target: self, action: #selector(toolbarClicked(_:)))
             if index == 2 { button.image = nil; button.drawsTitleInsteadOfImage = true; button.title = "T"; button.font = .systemFont(ofSize: 18, weight: .semibold) }
             button.frame = NSRect(x: 8 + CGFloat(position)*42, y: 4, width: 36, height: 36)
-            button.tag = index; button.isBordered = false; button.cornerRadius = 18; button.toolTip = labels[index]
-            button.setAccessibilityLabel(labels[index]); button.setButtonType(Self.annotationTools[index] != nil || index == 6 ? .toggle : .momentaryPushIn)
+            button.tag = index; button.isBordered = false; button.cornerRadius = 18
+            button.setButtonType(Self.annotationTools[index] != nil || index == 6 ? .toggle : .momentaryPushIn)
             button.style = index == 5 ? .primary : .plain
             button.isOnGlass = true
             bar.content.addSubview(button); toolButtons.append(button)
         }
         toolButtons.sort { $0.tag < $1.tag }
+        refreshLanguage()
         return bar
+    }
+
+    func refreshLanguage() {
+        let labels = [
+            "capture.line", "capture.oval", "panel.text", "capture.undo", "action.cancel",
+            editsWholeImage ? "action.copyImage" : "capture.copy", "capture.recognize",
+            "capture.rectangle", "capture.arrow", "action.pinDesktop"
+        ]
+        for button in toolButtons {
+            button.toolTip = L10n.text(labels[button.tag])
+            button.setAccessibilityLabel(button.toolTip)
+        }
+        textField?.placeholderString = L10n.text("panel.text")
+        textSelection?.refreshLanguage()
     }
     @objc private func toolbarClicked(_ sender: NSButton) {
         commitText(); window?.makeFirstResponder(self)
@@ -297,8 +311,8 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         addSubview(layer, positioned: .below, relativeTo: toolbar)
         for button in toolButtons { if Self.annotationTools[button.tag] != nil || button.tag == 6 { button.state = button.tag == 6 ? .on : .off } }
         if !editsWholeImage {
-            toolButtons.first { $0.tag == 5 }?.toolTip = "复制文字（未选中时复制全部）"
-            toolButtons.first { $0.tag == 5 }?.setAccessibilityLabel("复制文字")
+            toolButtons.first { $0.tag == 5 }?.toolTip = L10n.text("capture.copyText")
+            toolButtons.first { $0.tag == 5 }?.setAccessibilityLabel(L10n.text("action.copyText"))
         }
         window?.invalidateCursorRects(for: self)
     }
@@ -308,7 +322,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
             if let kind = Self.annotationTools[button.tag] { button.state = kind == tool ? .on : .off }
             if button.tag == 6 { button.state = .off }
             if button.tag == 5 {
-                button.toolTip = editsWholeImage ? "复制图片" : "复制截图"
+                button.toolTip = editsWholeImage ? L10n.text("action.copyImage") : L10n.text("capture.copy")
                 button.setAccessibilityLabel(button.toolTip)
             }
         }
@@ -328,7 +342,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         guard field.frame.width >= 30, field.frame.height >= 20 else { return }
         field.font = .systemFont(ofSize: 20, weight: .semibold); field.textColor = .systemRed
         field.backgroundColor = Paperlight.raised
-        field.focusRingType = .none; field.delegate = self; field.placeholderString = "文字"
+        field.focusRingType = .none; field.delegate = self; field.placeholderString = L10n.text("panel.text")
         addSubview(field); textField = field; window?.makeFirstResponder(field)
     }
     private func commitText() {

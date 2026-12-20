@@ -72,7 +72,7 @@ import QuickSnapCore
         guard pasteboard.changeCount == current, content.byteCount > 0 else { return }
         if history.insert(content, source: source ?? NSWorkspace.shared.frontmostApplication?.localizedName) {
             changed()
-        } else { onError?("记录超出剩余空间，请检查固定项或图片大小") }
+        } else { onError?(L10n.text("status.noSpace")) }
     }
 
     @discardableResult func select(_ id: UUID) -> Bool {

@@ -16,7 +16,9 @@ A lightweight macOS menu bar app that keeps everyday actions close at hand.
 - Hold Control and Option and press V twice to paste.
 - Hold Control and Option and press S twice to start a screenshot.
 
-Press ⌥H or click the menu bar icon to open history. Choose Preferences from the gear menu to record and try shortcuts individually or share one across all three actions.
+Press ⌥H or click the menu bar icon to open history. Click the gear to open Settings, where you can record and try shortcuts. Assign the same key and trigger to any two actions to share a shortcut, or use the Copy shortcut for all three. Right-click the gear to pause recording, pause shortcuts, or quit.
+
+The interface follows macOS by default. Choose **Settings → General → Language** to switch between English and Simplified Chinese without restarting.
 
 ## Small app, useful extras
 
@@ -24,7 +26,7 @@ Press ⌥H or click the menu bar icon to open history. Choose Preferences from t
 - **Pick text from pictures.** Open a history image, select words, and copy. Text recognition stays on your Mac.
 - **Find what you copied.** Search by content or source app, pin frequent items and hover for a preview. Select to copy, or hold Option to paste.
 
-Lives quietly in your menu bar. No account needed. History stays in memory by default, including pins. Preferences lets you opt in to a local, unencrypted history file and set retention limits.
+Lives quietly in your menu bar. No account needed. History stays in memory by default, including pins. In Settings → History, you can opt in to a local, unencrypted history file and set retention limits.
 
 ## Get started
 

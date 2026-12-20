@@ -125,9 +125,11 @@ final class ShortcutTrigger {
             }
             return result != .pass
         }
-        let actions = Set(profile.actions.compactMap { $0.value.binding == pressedBinding ? $0.key : nil })
-        guard let first = actions.first, let mode = profile.actions[first]?.mode,
-              mode.accepts(pressedBinding) else { return false }
+        let slots = profile.matchingSlots(for: pressedBinding)
+        guard let first = slots.first, first.action != nil else { return false }
+        let mode = profile[first].mode
+        guard mode.accepts(pressedBinding) else { return false }
+        let actions = Set(slots.compactMap(\.action))
         switch pressedBinding {
         case .mouse(let selected):
             if selected == 2 {
@@ -135,7 +137,7 @@ final class ShortcutTrigger {
                 case .pass: return false
                 case .waiting: return true
                 case .doubleClick:
-                    deliver(pressedBinding, actions: actions, gesture: .init(target: frontmostPID, point: event.location))
+                    deliver(pressedBinding, mode: mode, actions: actions, gesture: .init(target: frontmostPID, point: event.location))
                     return true
                 }
             }
@@ -149,7 +151,7 @@ final class ShortcutTrigger {
                     recognizer.cancel()
                 } else if type == .otherMouseUp {
                     mouseOrigin = nil
-                    press(pressedBinding, actions: actions, at: event.location, time: origin.time)
+                    press(pressedBinding, mode: mode, actions: actions, at: event.location, time: origin.time)
                 }
             }
             return true
@@ -157,10 +159,10 @@ final class ShortcutTrigger {
             let allowShortcut = mode.allowsActivation(for: pressedBinding, focusAllowsShortcut: TypingFocus.allowsShortcut(for: frontmostPID))
             if !allowShortcut { recognizer.cancel() }
             let result = keyGate.down(binding: pressedBinding, code: code, flags: flags, repeating: false, allowShortcut: allowShortcut)
-            if result == .press { press(pressedBinding, actions: actions, at: .zero) }
+            if result == .press { press(pressedBinding, mode: mode, actions: actions, at: .zero) }
             return result != .pass
         case .modifier:
-            press(pressedBinding, actions: actions, at: .zero)
+            press(pressedBinding, mode: mode, actions: actions, at: .zero)
             return false
         }
     }
@@ -181,18 +183,18 @@ final class ShortcutTrigger {
         return nil
     }
 
-    private func press(_ pressedBinding: ShortcutBinding, actions: Set<ShortcutAction>, at point: CGPoint,
+    private func press(_ pressedBinding: ShortcutBinding, mode: ShortcutMode, actions: Set<ShortcutAction>, at point: CGPoint,
                        time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         if gestureBinding != pressedBinding {
             recognizer.cancel()
             gestureBinding = pressedBinding
         }
-        guard let action = actions.first, let mode = profile.actions[action]?.mode else { return }
         guard let gesture = recognizer.press(mode: mode, at: time, point: point, target: frontmostPID) else { return }
-        deliver(pressedBinding, actions: actions, gesture: gesture)
+        deliver(pressedBinding, mode: mode, actions: actions, gesture: gesture)
     }
 
-    private func deliver(_ pressedBinding: ShortcutBinding, actions: Set<ShortcutAction>, gesture: ClickRecognizer.Gesture) {
+    private func deliver(_ pressedBinding: ShortcutBinding, mode: ShortcutMode, actions: Set<ShortcutAction>,
+                         gesture: ClickRecognizer.Gesture) {
         let invocation: Invocation
         if actions.count == 1, let action = actions.first {
             invocation = .direct(action)
@@ -205,7 +207,6 @@ final class ShortcutTrigger {
         let token = generation
         DispatchQueue.main.async { [weak self] in
             guard let self, self.running, !self.suspended, self.generation == token else { return }
-            guard let action = actions.first, let mode = self.profile.actions[action]?.mode else { return }
             guard mode.allowsActivation(for: pressedBinding,
                 focusAllowsShortcut: TypingFocus.allowsShortcut(for: gesture.target)) else { return }
             self.onAction?(invocation, gesture.target)
