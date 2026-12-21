@@ -24,8 +24,7 @@ final class ShortcutTrigger {
             if suspended { recognizer.cancel(); mouseOrigin = nil; modifierCandidate = nil; middle.cancel() }
         }
     }
-    private var tap: CFMachPort?
-    private var source: CFRunLoopSource?
+    private var taps: [(port: CFMachPort, source: CFRunLoopSource?)] = []
     private var activationObserver: NSObjectProtocol?
     private var frontmostPID: Int32 = 0
     private var recognizer = ShortcutRecognizer(interval: NSEvent.doubleClickInterval)
@@ -37,11 +36,11 @@ final class ShortcutTrigger {
     private var modifierCandidate: UInt16?
     private var generation = 0
 
-    var running: Bool { tap != nil }
+    var running: Bool { !taps.isEmpty }
 
     @discardableResult func start() -> Bool {
-        if tap != nil { return true }
-        guard AXIsProcessTrusted() else { return false }
+        if running { return true }
+        guard AXIsProcessTrusted(), middle.canReplay else { return false }
         frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
         activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
@@ -56,26 +55,29 @@ final class ShortcutTrigger {
             }
             self.frontmostPID = pid
         }
-        let types: [CGEventType] = [
-            .leftMouseDown, .rightMouseDown, .otherMouseDown, .otherMouseUp, .otherMouseDragged,
-            .keyDown, .keyUp, .flagsChanged
-        ]
+        guard listen(at: .cgSessionEventTap, for: [.leftMouseDown, .rightMouseDown, .keyDown, .keyUp, .flagsChanged]),
+              listen(at: .cgAnnotatedSessionEventTap, for: [.otherMouseDown, .otherMouseUp, .otherMouseDragged])
+        else { stop(); return false }
+        return true
+    }
+
+    private func listen(at location: CGEventTapLocation, for types: [CGEventType]) -> Bool {
         let mask = types.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
-        guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
+        guard let port = CGEvent.tapCreate(tap: location, place: .headInsertEventTap,
                 options: .defaultTap, eventsOfInterest: mask, callback: { _, type, event, refcon in
             guard let refcon else { return Unmanaged.passUnretained(event) }
             let owner = Unmanaged<ShortcutTrigger>.fromOpaque(refcon).takeUnretainedValue()
             if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
                 owner.middle.cancel()
-                if let tap = owner.tap { CGEvent.tapEnable(tap: tap, enable: true) }
+                for tap in owner.taps { CGEvent.tapEnable(tap: tap.port, enable: true) }
                 return Unmanaged.passUnretained(event)
             }
             return owner.process(type, event) ? nil : Unmanaged.passUnretained(event)
-        }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { stop(); return false }
-        tap = port
-        source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
+        }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return false }
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: port, enable: true)
+        taps.append((port, source))
         return true
     }
 
@@ -231,9 +233,11 @@ final class ShortcutTrigger {
         keyGate.reset(); heldModifiers.removeAll(); modifierCandidate = nil
         if let observer = activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         activationObserver = nil
-        if let tap { CGEvent.tapEnable(tap: tap, enable: false); CFMachPortInvalidate(tap) }
-        if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
-        tap = nil; source = nil
+        for tap in taps {
+            CGEvent.tapEnable(tap: tap.port, enable: false); CFMachPortInvalidate(tap.port)
+            if let source = tap.source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+        }
+        taps.removeAll()
     }
     deinit { stop() }
 }
@@ -242,9 +246,19 @@ final class ShortcutTrigger {
 /// A single click must reach the app as a matched down/up pair, exactly once.
 private final class MiddleClicks {
     enum Result { case pass, waiting, doubleClick }
+    private typealias WindowPlace = (frame: CGRect, front: Set<Int>, behind: Set<Int>)
     private var events: [CGEvent] = []
     private var timeout: Timer?
     private var target: pid_t = 0
+    private var clickedPlace: WindowPlace?
+    // A copied event can retain its original source tag when posted to a PID.
+    // Tag the replay source itself so the annotated tap won't consume it twice.
+    private let replaySource = CGEventSource(stateID: .privateState)
+    var canReplay: Bool { replaySource != nil }
+
+    init() {
+        replaySource?.userData = ShortcutTrigger.syntheticEventTag
+    }
 
     func receive(_ event: CGEvent, target: pid_t) -> Result {
         let interval = NSEvent.doubleClickInterval
@@ -257,10 +271,11 @@ private final class MiddleClicks {
                 }
             }
             guard let down = event.copy() else { releaseToSystem(); return .pass }
+            if events.isEmpty { clickedPlace = Self.windowPlace(of: down) }
             self.target = target
             events.append(down)
             timeout?.invalidate()
-            let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in self?.releaseToSystem() }
+            let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in self?.timedOut() }
             timeout = timer
             RunLoop.main.add(timer, forMode: .common)
             return .waiting
@@ -292,16 +307,36 @@ private final class MiddleClicks {
         timeout?.invalidate()
         timeout = nil
         events.removeAll()
+        clickedPlace = nil
+    }
+
+    private func timedOut() {
+        guard let first = events.first, let before = clickedPlace, let now = Self.windowPlace(of: first),
+              now.frame == before.frame, now.front.isDisjoint(with: before.behind) else { cancel(); return }
+        releaseToSystem()
+    }
+
+    private static func windowPlace(of click: CGEvent) -> WindowPlace? {
+        let window = Int(click.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent))
+        guard window > 0,
+              let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else { return nil }
+        let numbers = list.map { $0[kCGWindowNumber as String] as? Int ?? 0 }
+        guard let index = numbers.firstIndex(of: window),
+              let bounds = list[index][kCGWindowBounds as String] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return nil }
+        return (frame, Set(numbers[..<index]), Set(numbers[(index + 1)...]))
     }
 
     func releaseToSystem() {
-        guard !events.isEmpty else { return }
+        guard let first = events.first, let replaySource else { return }
         defer { cancel() }
+        let owner = pid_t(clamping: first.getIntegerValueField(.eventTargetUnixProcessID))
         // Never deliver a deferred click to a newly activated app.
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target else { return }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target, owner > 0 else { return }
         for event in events {
+            event.setSource(replaySource)
             event.setIntegerValueField(.eventSourceUserData, value: ShortcutTrigger.syntheticEventTag)
-            event.post(tap: .cgSessionEventTap)
+            event.postToPid(owner)
         }
     }
 }
