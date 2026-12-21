@@ -56,27 +56,43 @@ final class ShortcutTrigger {
             self.frontmostPID = pid
         }
         guard listen(at: .cgSessionEventTap, for: [.leftMouseDown, .rightMouseDown, .keyDown, .keyUp, .flagsChanged]),
-              listen(at: .cgAnnotatedSessionEventTap, for: [.otherMouseDown, .otherMouseUp, .otherMouseDragged])
+              listen(at: .cgAnnotatedSessionEventTap, for: [.otherMouseDown, .otherMouseUp, .otherMouseDragged]),
+              listen(at: .cgAnnotatedSessionEventTap, for: [.mouseMoved])
         else { stop(); return false }
         return true
     }
 
     private func listen(at location: CGEventTapLocation, for types: [CGEventType]) -> Bool {
         let mask = types.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
-        guard let port = CGEvent.tapCreate(tap: location, place: .headInsertEventTap,
-                options: .defaultTap, eventsOfInterest: mask, callback: { _, type, event, refcon in
+        let movement = types == [.mouseMoved]
+        // Disabling the temporary movement tap can itself generate a disabled
+        // notification. It must never reset the independent button listener.
+        let onMove: CGEventTapCallBack = { proxy, type, event, refcon in
+            if let refcon {
+                let owner = Unmanaged<ShortcutTrigger>.fromOpaque(refcon).takeUnretainedValue()
+                owner.middle.handleMovement(type, event, proxy: proxy)
+            }
+            return Unmanaged.passUnretained(event)
+        }
+        let onPress: CGEventTapCallBack = { _, type, event, refcon in
             guard let refcon else { return Unmanaged.passUnretained(event) }
             let owner = Unmanaged<ShortcutTrigger>.fromOpaque(refcon).takeUnretainedValue()
             if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
                 owner.middle.cancel()
-                for tap in owner.taps { CGEvent.tapEnable(tap: tap.port, enable: true) }
+                for tap in owner.taps where tap.port !== owner.middle.moveTap && !CGEvent.tapIsEnabled(tap: tap.port) {
+                    CGEvent.tapEnable(tap: tap.port, enable: true)
+                }
                 return Unmanaged.passUnretained(event)
             }
             return owner.process(type, event) ? nil : Unmanaged.passUnretained(event)
-        }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return false }
+        }
+        guard let port = CGEvent.tapCreate(tap: location, place: movement ? .tailAppendEventTap : .headInsertEventTap,
+                options: .defaultTap, eventsOfInterest: mask, callback: movement ? onMove : onPress,
+                userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return false }
         let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: port, enable: true)
+        if movement { middle.moveTap = port }
+        CGEvent.tapEnable(tap: port, enable: !movement)
         taps.append((port, source))
         return true
     }
@@ -237,7 +253,7 @@ final class ShortcutTrigger {
             CGEvent.tapEnable(tap: tap.port, enable: false); CFMachPortInvalidate(tap.port)
             if let source = tap.source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
         }
-        taps.removeAll()
+        taps.removeAll(); middle.moveTap = nil
     }
     deinit { stop() }
 }
@@ -247,7 +263,15 @@ final class ShortcutTrigger {
 private final class MiddleClicks {
     enum Result { case pass, waiting, doubleClick }
     private typealias WindowPlace = (frame: CGRect, front: Set<Int>, behind: Set<Int>)
-    private var events: [CGEvent] = []
+    var moveTap: CFMachPort?
+    private var events: [CGEvent] = [] {
+        didSet {
+            if let moveTap, CGEvent.tapIsEnabled(tap: moveTap) != awaitingSecondClick {
+                CGEvent.tapEnable(tap: moveTap, enable: awaitingSecondClick)
+            }
+        }
+    }
+    private var awaitingSecondClick: Bool { events.count == 2 && events[1].type == .otherMouseUp }
     private var timeout: Timer?
     private var target: pid_t = 0
     private var clickedPlace: WindowPlace?
@@ -258,6 +282,18 @@ private final class MiddleClicks {
 
     init() {
         replaySource?.userData = ShortcutTrigger.syntheticEventTag
+    }
+
+    func handleMovement(_ type: CGEventType, _ event: CGEvent, proxy: CGEventTapProxy) {
+        guard awaitingSecondClick else { return }
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let moveTap, !CGEvent.tapIsEnabled(tap: moveTap) { cancel() }
+            return
+        }
+        guard type == .mouseMoved, moved(event, from: events[0]) else { return }
+        // Recheck only once, at the threshold crossing. A window can become
+        // active without another mouse or key press (e.g. an AX focus change).
+        confirmTargetAndRelease(through: proxy)
     }
 
     func receive(_ event: CGEvent, target: pid_t) -> Result {
@@ -275,7 +311,7 @@ private final class MiddleClicks {
             self.target = target
             events.append(down)
             timeout?.invalidate()
-            let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in self?.timedOut() }
+            let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in self?.confirmTargetAndRelease() }
             timeout = timer
             RunLoop.main.add(timer, forMode: .common)
             return .waiting
@@ -310,10 +346,10 @@ private final class MiddleClicks {
         clickedPlace = nil
     }
 
-    private func timedOut() {
+    private func confirmTargetAndRelease(through proxy: CGEventTapProxy? = nil) {
         guard let first = events.first, let before = clickedPlace, let now = Self.windowPlace(of: first),
               now.frame == before.frame, now.front.isDisjoint(with: before.behind) else { cancel(); return }
-        releaseToSystem()
+        releaseToSystem(through: proxy)
     }
 
     private static func windowPlace(of click: CGEvent) -> WindowPlace? {
@@ -327,7 +363,7 @@ private final class MiddleClicks {
         return (frame, Set(numbers[..<index]), Set(numbers[(index + 1)...]))
     }
 
-    func releaseToSystem() {
+    func releaseToSystem(through proxy: CGEventTapProxy? = nil) {
         guard let first = events.first, let replaySource else { return }
         defer { cancel() }
         let owner = pid_t(clamping: first.getIntegerValueField(.eventTargetUnixProcessID))
@@ -336,7 +372,7 @@ private final class MiddleClicks {
         for event in events {
             event.setSource(replaySource)
             event.setIntegerValueField(.eventSourceUserData, value: ShortcutTrigger.syntheticEventTag)
-            event.postToPid(owner)
+            if let proxy { event.tapPostEvent(proxy) } else { event.postToPid(owner) }
         }
     }
 }
