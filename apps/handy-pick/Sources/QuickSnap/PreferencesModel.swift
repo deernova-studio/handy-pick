@@ -37,7 +37,7 @@ import QuickSnapCore
     @Published private(set) var historyLimit: Int
     @Published private(set) var retentionDays: Int
     @Published private(set) var count = 0
-    @Published private(set) var favoriteCount = 0
+    @Published private(set) var protectedCount = 0
     @Published private(set) var paused: Bool
     @Published private(set) var profile: ShortcutProfile
     @Published private(set) var message = ""
@@ -91,7 +91,7 @@ import QuickSnapCore
     func updateHistory(_ entries: [ClipboardHistory.Entry]) {
         storesLocally = clipboard.storesLocally
         count = entries.count
-        favoriteCount = entries.filter(\.isFavorite).count
+        protectedCount = entries.filter(\.isProtected).count
     }
 
     func updateImageSearch(_ index: ImageTextIndex) {
@@ -145,16 +145,25 @@ import QuickSnapCore
         var proposed = clipboard.history
         proposed.toggleFavorite(id)
         if proposed.entries.count < count && !confirm(L10n.text("privacy.confirmUnfavorite"),
-            L10n.text("privacy.unfavoriteDetail"), L10n.text("action.unfavorite"), destructive: true) { return }
+            L10n.text("privacy.unprotectDetail"), L10n.text("action.unfavorite"), destructive: true) { return }
         clipboard.toggleFavorite(id)
     }
 
-    func clear(includingFavorites: Bool) {
-        let n = includingFavorites ? count : count - favoriteCount
-        let title = includingFavorites ? L10n.text("privacy.deleteAll") : L10n.text("privacy.deleteRegular")
-        guard n > 0, confirm(L10n.format("privacy.confirmDelete", title), L10n.format("privacy.deleteDetail", L10n.items(n)),
+    func togglePin(_ id: UUID) {
+        var proposed = clipboard.history
+        proposed.togglePin(id)
+        if proposed.entries.count < count && !confirm(L10n.text("privacy.confirmUnpin"),
+            L10n.text("privacy.unprotectDetail"), L10n.text("action.unpin"), destructive: true) { return }
+        clipboard.togglePin(id)
+    }
+
+    func clear(includingProtected: Bool) {
+        let n = includingProtected ? count : count - protectedCount
+        let title = includingProtected ? L10n.text("privacy.deleteAll") : L10n.text("privacy.deleteRegular")
+        let detail = includingProtected ? "privacy.deleteDetail" : "privacy.deleteRegularDetail"
+        guard n > 0, confirm(L10n.format("privacy.confirmDelete", title), L10n.format(detail, L10n.items(n)),
                              title, destructive: true) else { return }
-        clipboard.clear(includingFavorites: includingFavorites)
+        clipboard.clear(includingProtected: includingProtected)
         clearFeedback()
     }
 

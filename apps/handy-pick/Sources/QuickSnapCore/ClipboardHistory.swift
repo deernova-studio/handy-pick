@@ -18,13 +18,16 @@ public struct ClipboardHistory {
         public let id: UUID
         public let content: Content
         public fileprivate(set) var isFavorite: Bool
+        public fileprivate(set) var pinnedAt: Date?
         public fileprivate(set) var source: String?
         public let firstCopiedAt: Date
         public fileprivate(set) var lastCopiedAt: Date
         public fileprivate(set) var copyCount: Int
 
+        public var isProtected: Bool { isFavorite || pinnedAt != nil }
+
         private enum CodingKeys: String, CodingKey {
-            case id, content, source, firstCopiedAt, lastCopiedAt, copyCount
+            case id, content, pinnedAt, source, firstCopiedAt, lastCopiedAt, copyCount
             case isFavorite = "pinned"
         }
     }
@@ -51,8 +54,8 @@ public struct ClipboardHistory {
             if let source { entry.source = source }
             entries.insert(entry, at: 0)
         } else {
-            // Favorites must never be silently evicted to make room.
-            let reserved = entries.lazy.filter(\.isFavorite).reduce(0) { $0 + $1.content.byteCount }
+            // Favorites and pins must never be silently evicted to make room.
+            let reserved = entries.lazy.filter(\.isProtected).reduce(0) { $0 + $1.content.byteCount }
             guard size <= maximumBytes - reserved else { return false }
             entries.insert(Entry(id: UUID(), content: content, isFavorite: false, source: source,
                                  firstCopiedAt: now, lastCopiedAt: now, copyCount: 1), at: 0)
@@ -68,6 +71,12 @@ public struct ClipboardHistory {
         prune()
     }
 
+    public mutating func togglePin(_ id: UUID) {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        entries[index].pinnedAt = entries[index].pinnedAt == nil ? Date() : nil
+        prune()
+    }
+
     public mutating func setLimits(count: Int, days: Int) {
         maximumCount = max(0, count)
         retentionDays = max(0, days)
@@ -79,13 +88,13 @@ public struct ClipboardHistory {
         let cutoff = retentionDays == 0 ? Date.distantPast : Date().addingTimeInterval(-Double(retentionDays) * 86400)
         var remaining = maximumCount
         entries.removeAll { entry in
-            guard !entry.isFavorite else { return false }
+            guard !entry.isProtected else { return false }
             if remaining == 0 || entry.lastCopiedAt < cutoff { return true }
             remaining -= 1
             return false
         }
         if before != entries.count { recount() }
-        while byteCount > maximumBytes, let last = entries.lastIndex(where: { !$0.isFavorite }) {
+        while byteCount > maximumBytes, let last = entries.lastIndex(where: { !$0.isProtected }) {
             byteCount -= entries.remove(at: last).content.byteCount
         }
         return before - entries.count
@@ -111,8 +120,8 @@ public struct ClipboardHistory {
         byteCount -= entries.remove(at: index).content.byteCount
     }
 
-    public mutating func clear(includingFavorites: Bool = true) {
-        entries.removeAll { includingFavorites || !$0.isFavorite }
+    public mutating func clear(includingProtected: Bool = true) {
+        entries.removeAll { includingProtected || !$0.isProtected }
         recount()
     }
 

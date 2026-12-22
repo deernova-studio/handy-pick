@@ -28,6 +28,12 @@ import QuickSnapCore
     static func clear() { cache.removeAllObjects() }
 }
 
+extension ClipboardHistory.Entry {
+    var stateLabels: [String] {
+        [isFavorite ? L10n.text("preview.favorite") : nil, pinnedAt != nil ? L10n.text("preview.pinned") : nil].compactMap { $0 }
+    }
+}
+
 /// Small arrow that ties the card to the hovered row.
 private final class PeekArrow: NSView {
     static let size = NSSize(width: 9, height: 20)
@@ -151,7 +157,7 @@ private final class PeekArrow: NSView {
             card.content.addSubview(label)
         }
         let date: (Date) -> String = { $0.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: AppLanguage.selected.locale)) }
-        line([entry.source, details, entry.isFavorite ? L10n.text("preview.favorite") : nil].compactMap { $0 }.joined(separator: "  ·  "), y: 69, strong: true)
+        line(([entry.source, details].compactMap { $0 } + entry.stateLabels).joined(separator: "  ·  "), y: 69, strong: true)
         line(L10n.format("preview.first", date(entry.firstCopiedAt)), y: 49)
         line(L10n.format("preview.last", date(entry.lastCopiedAt)), y: 30)
         line(L10n.format("preview.copies", entry.copyCount), y: 10)

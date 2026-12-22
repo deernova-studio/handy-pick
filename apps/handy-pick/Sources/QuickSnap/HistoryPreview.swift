@@ -194,8 +194,8 @@ import QuickSnapCore
         }
         let actions = pasteByDefault ? L10n.text("preview.pasteFirst") : L10n.text("preview.copyFirst")
         let arrows = orderedIDs.count > 1 ? L10n.text("preview.switch") : ""
-        let favorite = resolve?(entryID)?.isFavorite == true ? L10n.text("preview.favorite") + "　" : ""
-        statusLabel?.stringValue = favorite + L10n.format("preview.guide", index + 1, orderedIDs.count, arrows, actions)
+        let guide = L10n.format("preview.guide", index + 1, orderedIDs.count, arrows, actions)
+        statusLabel?.stringValue = ((resolve?(entryID)?.stateLabels ?? []) + [guide]).joined(separator: "　")
     }
 
     /// Moves to the nearest entry that still exists; stays put at either end.

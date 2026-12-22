@@ -236,11 +236,11 @@ struct PreferencesView: View {
             note(L10n.text("privacy.limitNote"))
         }
         Section {
-            LabeledContent(L10n.format("privacy.summary", L10n.items(model.count), model.favoriteCount)) {
+            LabeledContent(L10n.format("privacy.summary", L10n.items(model.count), model.protectedCount)) {
                 HStack(spacing: Deernova.gapStack) {
-                    Button(L10n.text("privacy.clearRegular")) { model.clear(includingFavorites: false) }
-                        .disabled(model.count <= model.favoriteCount)
-                    Button(L10n.text("privacy.clearAll"), role: .destructive) { model.clear(includingFavorites: true) }
+                    Button(L10n.text("privacy.clearRegular")) { model.clear(includingProtected: false) }
+                        .disabled(model.count <= model.protectedCount)
+                    Button(L10n.text("privacy.clearAll"), role: .destructive) { model.clear(includingProtected: true) }
                         .disabled(model.count == 0)
                 }
                 .buttonStyle(.bordered)

@@ -24,9 +24,9 @@ The interface follows macOS by default. Choose **Settings → General → Langua
 
 - **Make screenshots clearer.** Resize the selection, draw lines and circles, or add text.
 - **Pick text from pictures.** Open a history image, select words, and copy. Text recognition stays on your Mac.
-- **Find what you copied.** Search by content or source app, pin frequent items and hover for a preview. Select to copy, or hold Option to paste.
+- **Find what you copied.** Search by content or source app, star favorites, pin items to the top, and hover for a preview. ⌥1 always picks the most recently copied item. Select to copy, or hold Option to paste.
 
-Lives quietly in your menu bar. No account needed. History stays in memory by default, including pins. In Settings → History, you can opt in to a local, unencrypted history file and set retention limits.
+Lives quietly in your menu bar. No account needed. History stays in memory by default, including favorites and pinned items. In Settings → History, you can opt in to a local, unencrypted history file and set retention limits.
 
 ## Get started
 
