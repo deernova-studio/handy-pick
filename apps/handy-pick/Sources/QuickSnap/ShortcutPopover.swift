@@ -271,6 +271,9 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
     var onDesktopPin: ((UUID) -> Void)?
     var imageIndex: ImageTextIndex?
     var onClear: (() -> Void)?
+    var canUndoClear = false {
+        didSet { if isViewLoaded { updateClearButton() } }
+    }
     var onSizeChange: ((NSSize) -> Void)?
     var onPeek: ((ClipboardHistory.Entry, NSRect) -> Void)?
     var onHidePeek: ((Bool) -> Void)?
@@ -414,8 +417,6 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         segmented.sizeToFit()
         updateRecordingButton()
         moreButton.title = L10n.text("panel.more")
-        clearButton.title = L10n.text("panel.clear")
-        clearButton.toolTip = L10n.text("privacy.deleteRegular")
         reload(keepSelection: true)
     }
 
@@ -437,7 +438,8 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         let y = h - 35
         recordingButton.frame = NSRect(x: 7, y: y, width: recordingButton.intrinsicContentSize.width + 6, height: 28)
         moreButton.frame = NSRect(x: recordingButton.frame.maxX + 4, y: y, width: moreButton.intrinsicContentSize.width + 6, height: 28)
-        clearButton.frame = NSRect(x: w - 65, y: y, width: 58, height: 28)
+        let clearWidth = max(58, clearButton.intrinsicContentSize.width + 6)
+        clearButton.frame = NSRect(x: w - clearWidth - 7, y: y, width: clearWidth, height: 28)
     }
 
     private func updateRecordingButton() {
@@ -703,8 +705,15 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
 
         updateResultStatus()
         updateHints()
-        clearButton.isEnabled = entries.contains { !$0.isProtected }
+        updateClearButton()
         updateSize()
+    }
+
+    private func updateClearButton() {
+        clearButton.title = L10n.text(canUndoClear ? "action.undoClear" : "panel.clear")
+        clearButton.toolTip = L10n.text(canUndoClear ? "action.undoClear" : "privacy.deleteRegular")
+        clearButton.isEnabled = canUndoClear || entries.contains { !$0.isProtected }
+        view.needsLayout = true
     }
 
     private func reloadFromTop() {

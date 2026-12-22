@@ -114,7 +114,8 @@
 "privacy.unprotectDetail" = "受当前时长或条数限制，一条既未收藏也未置顶的记录将被移除。";
 "privacy.deleteAll" = "清空全部历史";
 "privacy.deleteRegular" = "清空普通记录";
-"privacy.deleteRegularDetail" = "将移除 %@记录，保留收藏和置顶的内容。系统剪贴板保持不变。";
+"privacy.deleteRegularDetail" = "将移除 %@记录。收藏、置顶和系统剪贴板保持不变。移除的记录仅在内存中保留 5 秒供撤销，再次复制、修改历史或退出后立即失效。";
+"action.undoClear" = "撤销清空";
 "privacy.confirmDelete" = "%@？";
 "privacy.deleteDetail" = "将移除 %@记录。系统剪贴板中的当前内容保持不变。";
 "items.one" = "%ld 条";
