@@ -15,6 +15,7 @@
 "action.unpin" = "取消置顶";
 "action.copyImage" = "复制图片";
 "action.pinDesktop" = "贴到桌面";
+"action.pinDesktopHelp" = "贴到桌面，将图片悬浮在其他窗口上方";
 "action.copyText" = "复制文字";
 "general.language" = "语言";
 "general.appearance" = "外观";

@@ -928,6 +928,10 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         for (index, item) in items.enumerated() {
             if index == items.count - 1 { menu.addItem(.separator()) }
             let menuItem = NSMenuItem(title: item.0, action: item.1, keyEquivalent: "")
+            if item.1 == #selector(menuDesktopPin(_:)) {
+                menuItem.image = DesktopPins.icon
+                menuItem.toolTip = L10n.text("action.pinDesktopHelp")
+            }
             menuItem.target = self
             menuItem.representedObject = id
             menu.addItem(menuItem)

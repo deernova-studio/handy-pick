@@ -15,6 +15,7 @@
 "action.unpin" = "Unpin";
 "action.copyImage" = "Copy Image";
 "action.pinDesktop" = "Pin to Desktop";
+"action.pinDesktopHelp" = "Pin to Desktop to keep the image above other windows";
 "action.copyText" = "Copy Text";
 "general.language" = "Language";
 "general.appearance" = "Appearance";

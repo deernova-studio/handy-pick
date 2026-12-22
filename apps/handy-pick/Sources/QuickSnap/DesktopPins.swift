@@ -2,6 +2,46 @@ import AppKit
 
 /// Floating image pins. Images and every pin state live in memory only.
 @MainActor final class DesktopPins {
+    /// A monitor with a thumbtack, shared by capture, image preview and history.
+    static let icon: NSImage = {
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
+            NSColor.labelColor.set()
+            let display = NSBezierPath()
+            display.lineWidth = 1.35
+            display.lineCapStyle = .round
+            display.move(to: NSPoint(x: 9, y: 4))
+            display.line(to: NSPoint(x: 3, y: 4))
+            display.curve(to: NSPoint(x: 1, y: 6), controlPoint1: NSPoint(x: 1.7, y: 4), controlPoint2: NSPoint(x: 1, y: 4.7))
+            display.line(to: NSPoint(x: 1, y: 11))
+            display.curve(to: NSPoint(x: 3, y: 13), controlPoint1: NSPoint(x: 1, y: 12.3), controlPoint2: NSPoint(x: 1.7, y: 13))
+            display.line(to: NSPoint(x: 13, y: 13))
+            display.curve(to: NSPoint(x: 15, y: 11), controlPoint1: NSPoint(x: 14.3, y: 13), controlPoint2: NSPoint(x: 15, y: 12.3))
+            display.line(to: NSPoint(x: 15, y: 9.5))
+            display.move(to: NSPoint(x: 8, y: 13))
+            display.line(to: NSPoint(x: 8, y: 16))
+            display.move(to: NSPoint(x: 5, y: 16))
+            display.line(to: NSPoint(x: 11, y: 16))
+            display.move(to: NSPoint(x: 13, y: 5.5))
+            display.line(to: NSPoint(x: 10, y: 9))
+            display.stroke()
+
+            let pin = NSBezierPath()
+            pin.move(to: NSPoint(x: 14, y: 0.5))
+            pin.line(to: NSPoint(x: 18, y: 4))
+            pin.line(to: NSPoint(x: 16.5, y: 4.4))
+            pin.line(to: NSPoint(x: 14.6, y: 6.5))
+            pin.line(to: NSPoint(x: 14.6, y: 9))
+            pin.line(to: NSPoint(x: 9.5, y: 4.5))
+            pin.line(to: NSPoint(x: 12, y: 4.2))
+            pin.line(to: NSPoint(x: 13.9, y: 2))
+            pin.close()
+            pin.fill()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }()
+
     var onCopy: ((CGImage) -> Void)?
     var onFocusChange: (() -> Void)?
     private var pins: [PinPanel] = []
