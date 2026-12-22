@@ -124,7 +124,7 @@
 "labs.pins" = "Desktop pins";
 "labs.pinsOn" = "Turning off or quitting clears pins and drafts";
 "labs.pinsOff" = "Keep screenshots and images on top";
-"labs.pinsHelp" = "Pin an image from a screenshot, a preview or the history context menu. Drag to move, scroll to zoom or double-click to close. Right-click the gear to restore mouse interaction.";
+"labs.pinsHelp" = "Pin an image from a screenshot, a preview or the history context menu. Drag to move, scroll to zoom or double-click to close. Restore mouse interaction from More at the bottom of the history panel.";
 "labs.search" = "Image text search";
 "labs.searchDetail" = "Reads English and Chinese on this Mac";
 "labs.searchHelp" = "Recognize text in existing and new images. Results stay in memory until you delete the image or turn off search.";
@@ -136,16 +136,14 @@
 "labs.queued" = "Queued failed images for another attempt.";
 
 /* Menu and feedback */
-"menu.settings" = "Settings…";
 "menu.showPins" = "Show All Desktop Pins";
 "menu.hidePins" = "Hide All Desktop Pins";
 "menu.restorePins" = "Restore Mouse Interaction with Pins";
 "menu.closePins" = "Close All Desktop Pins";
-"menu.resume" = "Resume Clipboard History";
-"menu.pause" = "Pause Clipboard History";
+"menu.resume" = "Resume History";
+"menu.pause" = "Pause History";
 "menu.pauseKeys" = "Pause Shortcuts";
 "menu.enableKeys" = "Enable Shortcuts";
-"menu.copyRecent" = "Copy Last Screenshot";
 "menu.accessibility" = "Allow Accessibility…";
 "menu.screen" = "Allow Screen Recording…";
 "menu.quit" = "Quit %@";
@@ -186,7 +184,7 @@
 /* Clipboard history */
 "panel.search" = "Search clipboard…";
 "panel.settings" = "Settings";
-"panel.gearHelp" = "Settings (right-click for more actions)";
+"panel.more" = "More";
 "panel.all" = "All";
 "panel.images" = "Images";
 "panel.text" = "Text";

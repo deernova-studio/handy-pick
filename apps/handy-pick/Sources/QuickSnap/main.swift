@@ -17,7 +17,6 @@ import OSLog
     private let historyPreview = HistoryPreview()
     private let desktopPins = DesktopPins()
     private let imageIndex = ImageTextIndex()
-    private var recentImage: NSImage?
     private var routingTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
     private var captureTimeout: Task<Void, Never>?
@@ -79,7 +78,11 @@ import OSLog
         status.button?.sendAction(on: [.leftMouseUp])
         shortcutPanel.onVisibilityChange = { [weak self] in self?.updateSuspension() }
         panel.onOpenPreferences = { [weak self] in self?.openPreferences() }
-        panel.makeMenu = { [weak self] in self?.makeMenu() }
+        panel.onToggleRecording = { [weak self] in
+            guard let self else { return }
+            self.preferences.setPaused(!self.preferences.paused)
+        }
+        panel.makeMoreMenu = { [weak self] in self?.makeMoreMenu() }
         panel.onPeek = { [weak self] entry, row in
             guard let self else { return }
             self.imageIndex.prioritize(entry.id)
@@ -121,8 +124,7 @@ import OSLog
         historyPreview.onFocusChange = { [weak self] in self?.updateSuspension() }
         historyPreview.onEditedImage = { [weak self] image in
             guard let self else { return }
-            self.recentImage = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
-            self.copyRecent()
+            self.copyImage(NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height)))
             self.inform(L10n.text("status.edited"))
         }
         historyPreview.resolve = { [weak self] id in
@@ -357,9 +359,16 @@ import OSLog
         startMonitoring()
     }
 
-    private func makeMenu() -> NSMenu {
+    private func makeMoreMenu() -> NSMenu {
         let menu = NSMenu()
-        add(L10n.text("menu.settings"), #selector(openPreferences), to: menu)
+        if permissionsReady {
+            add(trigger.running ? L10n.text("menu.pauseKeys") : L10n.text("menu.enableKeys"), #selector(toggle), to: menu)
+        } else {
+            add(L10n.text("menu.accessibility"), #selector(requestAccessibilityPermission), to: menu)
+        }
+        if !CGPreflightScreenCaptureAccess() {
+            add(L10n.text("menu.screen"), #selector(requestScreenCapturePermission), to: menu)
+        }
         if !desktopPins.isEmpty {
             menu.addItem(.separator())
             add(desktopPins.isHidden ? L10n.text("menu.showPins") : L10n.text("menu.hidePins"), #selector(togglePins), to: menu)
@@ -367,13 +376,7 @@ import OSLog
                 add(L10n.text("menu.restorePins"), #selector(restorePins), to: menu)
             }
             add(L10n.text("menu.closePins"), #selector(closePins), to: menu)
-            menu.addItem(.separator())
         }
-        add(preferences.paused ? L10n.text("menu.resume") : L10n.text("menu.pause"), #selector(toggleHistory), to: menu)
-        add(trigger.running ? L10n.text("menu.pauseKeys") : L10n.text("menu.enableKeys"), #selector(toggle), to: menu)
-        if recentImage != nil { add(L10n.text("menu.copyRecent"), #selector(copyRecent), to: menu) }
-        if !permissionsReady { add(L10n.text("menu.accessibility"), #selector(requestAccessibilityPermission), to: menu) }
-        if !CGPreflightScreenCaptureAccess() { add(L10n.text("menu.screen"), #selector(requestScreenCapturePermission), to: menu) }
         menu.addItem(.separator()); add(L10n.format("menu.quit", AppIdentity.displayName), #selector(quit), to: menu)
         return menu
     }
@@ -385,8 +388,6 @@ import OSLog
         historyPreview.dismiss()
         preferencesWindow.present()
     }
-
-    @objc private func toggleHistory() { preferences.setPaused(!preferences.paused) }
 
     private func pinHistoryImage(_ id: UUID) {
         guard preferences.desktopPinsEnabled, let entry = historyPreview.resolve?(id),
@@ -445,8 +446,8 @@ import OSLog
                         self.desktopPins.show(image)
                         self.inform(L10n.text("status.pinned"))
                     case .copy(let image):
-                        self.recentImage = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
-                        self.copyRecent(); self.inform(L10n.text("status.screenshot"))
+                        self.copyImage(NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height)))
+                        self.inform(L10n.text("status.screenshot"))
                         NSSound(named: "Pop")?.play()
                     }
                 }
@@ -558,9 +559,6 @@ import OSLog
         return true
     }
 
-    @objc private func copyRecent() {
-        if let recentImage { copyImage(recentImage) }
-    }
     private func copyImage(_ image: NSImage) {
         guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
               let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else {

@@ -5,7 +5,7 @@ import QuickSnapCore
 private enum Metrics {
     static let width: CGFloat = 440
     static let top: CGFloat = 80
-    static let bottom: CGFloat = 36
+    static let bottom: CGFloat = 74
     static let inset: CGFloat = 6
     static let maxHeight: CGFloat = 650
     static let emptyHeight: CGFloat = 120
@@ -79,14 +79,6 @@ private struct ListLayout {
 
 private final class FlippedView: NSView {
     override var isFlipped: Bool { true }
-}
-
-private final class SettingsButton: NSButton {
-    var contextMenu: (() -> NSMenu?)?
-
-    override func menu(for event: NSEvent) -> NSMenu? {
-        contextMenu?()
-    }
 }
 
 /// 历史区文档视图：统一接收鼠标事件，只响应真实的鼠标移动。
@@ -269,7 +261,8 @@ private final class ItemView: NSView {
 @MainActor
 final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
     var onOpenPreferences: (() -> Void)?
-    var makeMenu: (() -> NSMenu?)?
+    var onToggleRecording: (() -> Void)?
+    var makeMoreMenu: (() -> NSMenu?)?
     var onSelect: ((UUID, Bool) -> Void)?
     var onFavorite: ((UUID) -> Void)?
     var onPin: ((UUID) -> Void)?
@@ -286,17 +279,26 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
     }
     var pasteByDefault = false { didSet { updateHints() } }
     var pinBinding: ShortcutBinding = .key(35, 1 << 19) { didSet { updateHints() } }
-    var paused = false { didSet { updateHints() } }
+    var paused = false {
+        didSet {
+            guard oldValue != paused, isViewLoaded else { return }
+            updateRecordingButton()
+            updateResultStatus()
+        }
+    }
 
     private let searchField = NSSearchField()
-    private let gearButton = SettingsButton()
+    private let gearButton = NSButton()
     private let segmented = NSSegmentedControl()
     private let countLabel = NSTextField(labelWithString: "")
     private let scroll = NSScrollView()
     private let doc = ListDocumentView()
     private let emptyLabel = NSTextField(labelWithString: "")
     private let hintLabel = NSTextField(labelWithString: "")
+    private let recordingButton = NSButton()
+    private let moreButton = NSButton()
     private let clearButton = NSButton()
+    private let actionsLine = NSBox()
     private let topLine = NSBox()
     private let bottomLine = NSBox()
 
@@ -341,10 +343,6 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         gearButton.refusesFirstResponder = true
         gearButton.target = self
         gearButton.action = #selector(openPreferences)
-        gearButton.contextMenu = { [weak self] in
-            self?.cancelPeek()
-            return self?.makeMenu?()
-        }
 
         segmented.segmentCount = 4
         segmented.trackingMode = .selectOne
@@ -354,10 +352,11 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         segmented.action = #selector(filterChanged(_:))
 
         countLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-        countLabel.textColor = .tertiaryLabelColor
+        countLabel.textColor = .secondaryLabelColor
         countLabel.alignment = .right
         topLine.boxType = .separator
         bottomLine.boxType = .separator
+        actionsLine.boxType = .separator
 
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
@@ -378,17 +377,26 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         emptyLabel.alignment = .center
         emptyLabel.lineBreakMode = .byTruncatingMiddle
         hintLabel.font = .systemFont(ofSize: 11.5)
-        hintLabel.textColor = .secondaryLabelColor
+        hintLabel.textColor = .labelColor
+        hintLabel.alphaValue = 0.8
         hintLabel.lineBreakMode = .byTruncatingTail
 
-        clearButton.isBordered = false
-        clearButton.font = .systemFont(ofSize: 12.5)
-        clearButton.contentTintColor = .secondaryLabelColor
-        clearButton.refusesFirstResponder = true
-        clearButton.target = self
+        for button in [recordingButton, moreButton, clearButton] {
+            button.bezelStyle = .accessoryBarAction
+            button.showsBorderOnlyWhileMouseInside = true
+            button.font = .systemFont(ofSize: 13)
+            button.contentTintColor = .labelColor
+            button.imagePosition = .imageLeading
+            button.refusesFirstResponder = true
+            button.target = self
+        }
+        recordingButton.action = #selector(toggleRecording)
+        moreButton.action = #selector(showMoreMenu)
+        moreButton.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: nil)
         clearButton.action = #selector(clearTapped)
 
-        [searchField, gearButton, segmented, countLabel, topLine, scroll, emptyLabel, bottomLine, hintLabel, clearButton].forEach { root.addSubview($0) }
+        [searchField, gearButton, segmented, countLabel, topLine, scroll, emptyLabel, bottomLine,
+         hintLabel, actionsLine, recordingButton, moreButton, clearButton].forEach { root.addSubview($0) }
         preferredContentSize = root.frame.size
         refreshLanguage()
     }
@@ -397,13 +405,15 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         guard isViewLoaded else { return }
         searchField.placeholderString = L10n.text("panel.search")
         gearButton.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: L10n.text("panel.settings"))
-        gearButton.toolTip = L10n.text("panel.gearHelp")
+        gearButton.toolTip = L10n.text("panel.settings")
         for (index, key) in ["panel.all", "panel.images", "panel.text"].enumerated() {
             segmented.setLabel(L10n.text(key), forSegment: index)
         }
         segmented.setImage(NSImage(systemSymbolName: "star", accessibilityDescription: L10n.text("panel.favorites")), forSegment: 3)
         segmented.setToolTip(L10n.text("panel.favorites"), forSegment: 3)
         segmented.sizeToFit()
+        updateRecordingButton()
+        moreButton.title = L10n.text("panel.more")
         clearButton.title = L10n.text("panel.clear")
         clearButton.toolTip = L10n.text("privacy.deleteRegular")
         reload(keepSelection: true)
@@ -422,8 +432,18 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         scroll.frame = NSRect(x: 0, y: Metrics.top, width: w, height: listHeight)
         emptyLabel.frame = NSRect(x: 24, y: Metrics.top + (listHeight - 18) / 2, width: w - 48, height: 18)
         bottomLine.frame = NSRect(x: 0, y: h - Metrics.bottom, width: w, height: 1)
-        hintLabel.frame = NSRect(x: 13, y: h - Metrics.bottom + 10, width: w - 80, height: 16)
-        clearButton.frame = NSRect(x: w - 58, y: h - Metrics.bottom + 6, width: 50, height: 24)
+        hintLabel.frame = NSRect(x: 13, y: h - Metrics.bottom + 8, width: w - 26, height: 16)
+        actionsLine.frame = NSRect(x: 0, y: h - 42, width: w, height: 1)
+        let y = h - 35
+        recordingButton.frame = NSRect(x: 7, y: y, width: recordingButton.intrinsicContentSize.width + 6, height: 28)
+        moreButton.frame = NSRect(x: recordingButton.frame.maxX + 4, y: y, width: moreButton.intrinsicContentSize.width + 6, height: 28)
+        clearButton.frame = NSRect(x: w - 65, y: y, width: 58, height: 28)
+    }
+
+    private func updateRecordingButton() {
+        recordingButton.title = L10n.text(paused ? "menu.resume" : "menu.pause")
+        recordingButton.image = NSImage(systemSymbolName: paused ? "play.circle.fill" : "pause.circle", accessibilityDescription: nil)
+        view.needsLayout = true
     }
 
     // MARK: 公开接口
@@ -744,7 +764,7 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
             (filter != 3 || entries.contains { $0.isFavorite && imageIndex?.recognitionPending(for: $0.id) == true })
         let incomplete = searchesImages && (imageIndex?.failedCount ?? 0) > 0 &&
             (filter != 3 || entries.contains { $0.isFavorite && imageIndex?.recognitionFailed(for: $0.id) == true })
-        let count = L10n.items(matchCount)
+        let count = (paused ? L10n.text("panel.paused") + " · " : "") + L10n.items(matchCount)
         if pending { countLabel.stringValue = L10n.format("panel.indexing", count) }
         else if incomplete { countLabel.stringValue = L10n.format("panel.incomplete", count) }
         else { countLabel.stringValue = count }
@@ -779,10 +799,9 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
     private func updateHints() {
         guard isViewLoaded else { return }
         let action = pasteByDefault != optionDown ? L10n.text("action.paste") : L10n.text("action.copy")
-        let prefix = paused ? L10n.text("panel.paused") + "　" : ""
         let previewKey = spaceOpensPreview ? L10n.text("key.space") : "⌘↩"
-        hintLabel.stringValue = visible.isEmpty ? prefix + L10n.text("panel.back") :
-            prefix + L10n.format("panel.hints", action, previewKey, pinBinding.displayName)
+        hintLabel.stringValue = visible.isEmpty ? L10n.text("panel.back") :
+            L10n.format("panel.hints", action, previewKey, pinBinding.displayName)
     }
 
     private func setOption(_ down: Bool) {
@@ -947,6 +966,13 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
     @objc private func favoriteTapped(_ sender: NSButton) { if let row = sender.superview as? ItemView { onFavorite?(row.entryID) } }
     @objc private func pinTapped(_ sender: NSButton) { if let row = sender.superview as? ItemView { togglePin(row.entryID) } }
     @objc private func openPreferences() { cancelPeek(); onOpenPreferences?() }
+    @objc private func toggleRecording() { cancelPeek(); onToggleRecording?() }
+    @objc private func showMoreMenu() {
+        cancelPeek()
+        guard let menu = makeMoreMenu?() else { return }
+        let point = NSPoint(x: moreButton.frame.minX, y: moreButton.frame.minY - menu.size.height - 4)
+        menu.popUp(positioning: nil, at: point, in: view)
+    }
     @objc private func clearTapped() { cancelPeek(); onClear?() }
 
     @objc private func filterChanged(_ sender: NSSegmentedControl) {
