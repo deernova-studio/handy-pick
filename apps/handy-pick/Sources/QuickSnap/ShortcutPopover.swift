@@ -58,15 +58,15 @@ private final class ListDocumentView: NSView {
     override func rightMouseDown(with event: NSEvent) { onContext?(point(event), event) }
 }
 
-/// 单条记录：列表行或图格。除图钉按钮外不拦截事件。
+/// 单条记录：列表行或图格。除星标按钮外不拦截事件。
 private final class ItemView: NSView {
     let entryID: UUID
-    let pinButton: NSButton
+    let favoriteButton: NSButton
     private let titleLabel = NSTextField(labelWithString: "")
     private let subLabel = NSTextField(labelWithString: "")
     private let keyLabel = NSTextField(labelWithString: "")
     private let icon = NSImageView()
-    private let pinned: Bool
+    private let isFavorite: Bool
     private let grid: Bool
     var isSelected = false { didSet { if oldValue != isSelected { refresh() } } }
 
@@ -74,11 +74,12 @@ private final class ItemView: NSView {
 
     init(frame: NSRect, entry: ClipboardHistory.Entry, title: String, sub: String, key: String, grid: Bool, target: AnyObject, action: Selector) {
         entryID = entry.id
-        pinned = entry.pinned
+        isFavorite = entry.isFavorite
         self.grid = grid
-        pinButton = NSButton(title: "", target: target, action: action)
-        pinButton.image = NSImage(systemSymbolName: entry.pinned ? "pin.fill" : "pin",
-                                  accessibilityDescription: entry.pinned ? L10n.text("action.unpin") : L10n.text("action.pin"))
+        let favoriteTitle = entry.isFavorite ? L10n.text("action.unfavorite") : L10n.text("action.favorite")
+        favoriteButton = NSButton(title: "", target: target, action: action)
+        favoriteButton.image = NSImage(systemSymbolName: entry.isFavorite ? "star.fill" : "star",
+                                       accessibilityDescription: favoriteTitle)
         super.init(frame: frame)
 
         let w = frame.width, h = frame.height
@@ -88,11 +89,11 @@ private final class ItemView: NSView {
             thumbFrame = NSRect(x: 5, y: 5, width: w - 10, height: h - 31)
             subLabel.frame = NSRect(x: 7, y: h - 22, width: w - 46, height: 16)
             keyLabel.frame = NSRect(x: w - 38, y: h - 22, width: 31, height: 16)
-            pinButton.frame = NSRect(x: w - 32, y: 10, width: 22, height: 22)
-            pinButton.wantsLayer = true
-            pinButton.layer?.cornerRadius = 6
-            pinButton.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.45).cgColor
-            pinButton.contentTintColor = .white
+            favoriteButton.frame = NSRect(x: w - 32, y: 10, width: 22, height: 22)
+            favoriteButton.wantsLayer = true
+            favoriteButton.layer?.cornerRadius = 6
+            favoriteButton.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.45).cgColor
+            favoriteButton.contentTintColor = .white
             titleLabel.isHidden = true
             icon.isHidden = true
         } else {
@@ -110,7 +111,7 @@ private final class ItemView: NSView {
             titleLabel.lineBreakMode = isLink ? .byTruncatingMiddle : .byTruncatingTail
             subLabel.frame = NSRect(x: x, y: h / 2 + 1, width: labelWidth, height: 16)
             subLabel.isHidden = text != nil
-            pinButton.frame = NSRect(x: w - 62, y: (h - 22) / 2, width: 22, height: 22)
+            favoriteButton.frame = NSRect(x: w - 62, y: (h - 22) / 2, width: 22, height: 22)
             keyLabel.frame = NSRect(x: w - 39, y: (h - 16) / 2, width: 31, height: 16)
         }
 
@@ -122,10 +123,10 @@ private final class ItemView: NSView {
         keyLabel.stringValue = key
         keyLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         keyLabel.alignment = .right
-        pinButton.isBordered = false
-        pinButton.refusesFirstResponder = true
-        pinButton.imageScaling = .scaleProportionallyDown
-        pinButton.toolTip = entry.pinned ? L10n.text("action.unpin") : L10n.text("action.pin")
+        favoriteButton.isBordered = false
+        favoriteButton.refusesFirstResponder = true
+        favoriteButton.imageScaling = .scaleProportionallyDown
+        favoriteButton.toolTip = favoriteTitle
 
         if let thumbFrame {
             let thumb = NSView(frame: thumbFrame)
@@ -138,7 +139,7 @@ private final class ItemView: NSView {
             thumb.layer?.borderColor = NSColor.gray.withAlphaComponent(0.35).cgColor
             addSubview(thumb)
         }
-        [icon, titleLabel, subLabel, keyLabel, pinButton].forEach { addSubview($0) }
+        [icon, titleLabel, subLabel, keyLabel, favoriteButton].forEach { addSubview($0) }
         refresh()
     }
 
@@ -155,7 +156,7 @@ private final class ItemView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
-        return hit === pinButton ? hit : nil
+        return hit === favoriteButton ? hit : nil
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -170,8 +171,8 @@ private final class ItemView: NSView {
         subLabel.textColor = dim
         keyLabel.textColor = isSelected ? dim : .tertiaryLabelColor
         icon.contentTintColor = isSelected ? dim : .tertiaryLabelColor
-        if !grid { pinButton.contentTintColor = dim }
-        pinButton.isHidden = !(pinned || isSelected)
+        if !grid { favoriteButton.contentTintColor = dim }
+        favoriteButton.isHidden = !(isFavorite || isSelected)
         needsDisplay = true
     }
 }
@@ -181,7 +182,7 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
     var onOpenPreferences: (() -> Void)?
     var makeMenu: (() -> NSMenu?)?
     var onSelect: ((UUID, Bool) -> Void)?
-    var onPin: ((UUID) -> Void)?
+    var onFavorite: ((UUID) -> Void)?
     var onRemove: ((UUID) -> Void)?
     var onPreview: ((UUID) -> Void)?
     var onDesktopPin: ((UUID) -> Void)?
@@ -308,11 +309,11 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         for (index, key) in ["panel.all", "panel.images", "panel.text"].enumerated() {
             segmented.setLabel(L10n.text(key), forSegment: index)
         }
-        segmented.setImage(NSImage(systemSymbolName: "pin", accessibilityDescription: L10n.text("action.pin")), forSegment: 3)
-        segmented.setToolTip(L10n.text("action.pin"), forSegment: 3)
+        segmented.setImage(NSImage(systemSymbolName: "star", accessibilityDescription: L10n.text("panel.favorites")), forSegment: 3)
+        segmented.setToolTip(L10n.text("panel.favorites"), forSegment: 3)
         segmented.sizeToFit()
         clearButton.title = L10n.text("panel.clear")
-        clearButton.toolTip = L10n.text("privacy.deleteUnpinned")
+        clearButton.toolTip = L10n.text("privacy.deleteRegular")
         reload(keepSelection: true)
     }
 
@@ -429,7 +430,7 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         setOption(mods.contains(.option))
 
         if pinBinding.matchesKey(e.keyCode, flags: UInt64(e.modifierFlags.rawValue)) {
-            if let id = selectedID { onPin?(id) }
+            if let id = selectedID { onFavorite?(id) }
             return true
         }
         let digits: [UInt16: Int] = [18: 0, 19: 1, 20: 2, 21: 3, 23: 4, 22: 5, 26: 6, 28: 7, 25: 8]
@@ -493,7 +494,7 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         switch filter {
         case 1: if text != nil { return false }
         case 2: if text == nil { return false }
-        case 3: if !entry.pinned { return false }
+        case 3: if !entry.isFavorite { return false }
         default: break
         }
         let source = entry.source ?? ""
@@ -571,7 +572,7 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
             let frame = grid
                 ? NSRect(x: Metrics.inset + CGFloat(index % 3) * tileW, y: Metrics.inset + CGFloat(index / 3) * tileH, width: tileW, height: tileH)
                 : NSRect(x: Metrics.inset, y: y, width: Metrics.contentWidth, height: height)
-            let row = ItemView(frame: frame, entry: entry, title: title, sub: sub, key: index < 9 ? "⌥\(index + 1)" : "", grid: grid, target: self, action: #selector(pinTapped(_:)))
+            let row = ItemView(frame: frame, entry: entry, title: title, sub: sub, key: index < 9 ? "⌥\(index + 1)" : "", grid: grid, target: self, action: #selector(favoriteTapped(_:)))
             if case .image = entry.content { updateImageMatch(row, entry: entry, words: words) }
             row.isSelected = entry.id == selectedID
             doc.addSubview(row)
@@ -583,7 +584,7 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
 
         updateResultStatus()
         updateHints()
-        clearButton.isEnabled = entries.contains { !$0.pinned }
+        clearButton.isEnabled = entries.contains { !$0.isFavorite }
         updateSize()
     }
 
@@ -591,9 +592,9 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let searchesImages = filter != 2 && !trimmed.isEmpty
         let pending = searchesImages && (imageIndex?.remaining ?? 0) > 0 &&
-            (filter != 3 || entries.contains { $0.pinned && imageIndex?.recognitionPending(for: $0.id) == true })
+            (filter != 3 || entries.contains { $0.isFavorite && imageIndex?.recognitionPending(for: $0.id) == true })
         let incomplete = searchesImages && (imageIndex?.failedCount ?? 0) > 0 &&
-            (filter != 3 || entries.contains { $0.pinned && imageIndex?.recognitionFailed(for: $0.id) == true })
+            (filter != 3 || entries.contains { $0.isFavorite && imageIndex?.recognitionFailed(for: $0.id) == true })
         let count = L10n.items(visible.count)
         if pending { countLabel.stringValue = L10n.format("panel.indexing", count) }
         else if incomplete { countLabel.stringValue = L10n.format("panel.incomplete", count) }
@@ -603,7 +604,7 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
             if pending { emptyLabel.stringValue = L10n.text("panel.reading") }
             else if incomplete { emptyLabel.stringValue = L10n.text("panel.partialHint") }
             else if !trimmed.isEmpty { emptyLabel.stringValue = L10n.format("panel.noMatch", trimmed) }
-            else if filter == 3 { emptyLabel.stringValue = L10n.text("panel.noPins") }
+            else if filter == 3 { emptyLabel.stringValue = L10n.text("panel.noFavorites") }
             else { emptyLabel.stringValue = entries.isEmpty ? L10n.text("panel.empty") : L10n.text("panel.noItems") }
         }
     }
@@ -746,7 +747,7 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         cancelPeek()
         let menu = NSMenu()
         var items: [(String, Selector)] = [
-            (entry.pinned ? L10n.text("action.unpin") : L10n.text("action.pin"), #selector(menuPin(_:))),
+            (entry.isFavorite ? L10n.text("action.unfavorite") : L10n.text("action.favorite"), #selector(menuFavorite(_:))),
             (entry.textValue == nil ? L10n.text("panel.preview") : L10n.text("panel.view"), #selector(menuPreview(_:)))
         ]
         if entry.textValue == nil, onDesktopPin != nil {
@@ -763,11 +764,11 @@ final class ShortcutPopover: NSViewController, NSSearchFieldDelegate {
         NSMenu.popUpContextMenu(menu, with: event, for: doc)
     }
 
-    @objc private func menuPin(_ sender: NSMenuItem) { if let id = sender.representedObject as? UUID { onPin?(id) } }
+    @objc private func menuFavorite(_ sender: NSMenuItem) { if let id = sender.representedObject as? UUID { onFavorite?(id) } }
     @objc private func menuPreview(_ sender: NSMenuItem) { if let id = sender.representedObject as? UUID { onPreview?(id) } }
     @objc private func menuDesktopPin(_ sender: NSMenuItem) { if let id = sender.representedObject as? UUID { onDesktopPin?(id) } }
     @objc private func menuRemove(_ sender: NSMenuItem) { if let id = sender.representedObject as? UUID { onRemove?(id) } }
-    @objc private func pinTapped(_ sender: NSButton) { if let row = sender.superview as? ItemView { onPin?(row.entryID) } }
+    @objc private func favoriteTapped(_ sender: NSButton) { if let row = sender.superview as? ItemView { onFavorite?(row.entryID) } }
     @objc private func openPreferences() { cancelPeek(); onOpenPreferences?() }
     @objc private func clearTapped() { cancelPeek(); onClear?() }
 

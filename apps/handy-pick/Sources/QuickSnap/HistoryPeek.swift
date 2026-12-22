@@ -151,7 +151,7 @@ private final class PeekArrow: NSView {
             card.content.addSubview(label)
         }
         let date: (Date) -> String = { $0.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: AppLanguage.selected.locale)) }
-        line([entry.source, details, entry.pinned ? L10n.text("preview.pinned") : nil].compactMap { $0 }.joined(separator: "  ·  "), y: 69, strong: true)
+        line([entry.source, details, entry.isFavorite ? L10n.text("preview.favorite") : nil].compactMap { $0 }.joined(separator: "  ·  "), y: 69, strong: true)
         line(L10n.format("preview.first", date(entry.firstCopiedAt)), y: 49)
         line(L10n.format("preview.last", date(entry.lastCopiedAt)), y: 30)
         line(L10n.format("preview.copies", entry.copyCount), y: 10)

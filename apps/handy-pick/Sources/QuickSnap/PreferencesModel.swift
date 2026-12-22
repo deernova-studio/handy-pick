@@ -37,7 +37,7 @@ import QuickSnapCore
     @Published private(set) var historyLimit: Int
     @Published private(set) var retentionDays: Int
     @Published private(set) var count = 0
-    @Published private(set) var pinnedCount = 0
+    @Published private(set) var favoriteCount = 0
     @Published private(set) var paused: Bool
     @Published private(set) var profile: ShortcutProfile
     @Published private(set) var message = ""
@@ -91,7 +91,7 @@ import QuickSnapCore
     func updateHistory(_ entries: [ClipboardHistory.Entry]) {
         storesLocally = clipboard.storesLocally
         count = entries.count
-        pinnedCount = entries.filter(\.pinned).count
+        favoriteCount = entries.filter(\.isFavorite).count
     }
 
     func updateImageSearch(_ index: ImageTextIndex) {
@@ -141,20 +141,20 @@ import QuickSnapCore
         clearFeedback()
     }
 
-    func togglePin(_ id: UUID) {
+    func toggleFavorite(_ id: UUID) {
         var proposed = clipboard.history
-        proposed.togglePin(id)
-        if proposed.entries.count < count && !confirm(L10n.text("privacy.confirmUnpin"),
-            L10n.text("privacy.unpinDetail"), L10n.text("action.unpin"), destructive: true) { return }
-        clipboard.togglePin(id)
+        proposed.toggleFavorite(id)
+        if proposed.entries.count < count && !confirm(L10n.text("privacy.confirmUnfavorite"),
+            L10n.text("privacy.unfavoriteDetail"), L10n.text("action.unfavorite"), destructive: true) { return }
+        clipboard.toggleFavorite(id)
     }
 
-    func clear(includingPinned: Bool) {
-        let n = includingPinned ? count : count - pinnedCount
-        let title = includingPinned ? L10n.text("privacy.deleteAll") : L10n.text("privacy.deleteUnpinned")
+    func clear(includingFavorites: Bool) {
+        let n = includingFavorites ? count : count - favoriteCount
+        let title = includingFavorites ? L10n.text("privacy.deleteAll") : L10n.text("privacy.deleteRegular")
         guard n > 0, confirm(L10n.format("privacy.confirmDelete", title), L10n.format("privacy.deleteDetail", L10n.items(n)),
                              title, destructive: true) else { return }
-        clipboard.clear(includingPinned: includingPinned)
+        clipboard.clear(includingFavorites: includingFavorites)
         clearFeedback()
     }
 
