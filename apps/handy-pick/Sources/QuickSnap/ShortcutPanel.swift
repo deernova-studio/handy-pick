@@ -35,7 +35,12 @@ final class ShortcutPanel: NSPanel {
         title = AppIdentity.displayName
 
         editor.loadViewIfNeeded()
-        let background = PaperlightGlass(frame: NSRect(origin: .zero, size: editor.preferredContentSize), radius: 14)
+        let radius: CGFloat = 14
+        let background = PaperlightGlass(frame: NSRect(origin: .zero, size: editor.preferredContentSize), radius: radius)
+        // Clip the entire content tree, including controls that draw outside the glass.
+        background.wantsLayer = true
+        background.layer?.cornerRadius = radius
+        background.layer?.masksToBounds = true
         editor.view.frame = background.bounds
         editor.view.autoresizingMask = [.width, .height]
         background.content.addSubview(editor.view)
