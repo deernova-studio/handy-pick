@@ -275,7 +275,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
             window?.invalidateCursorRects(for: self)
         case 3: undoAnnotation()
         case 4: onComplete?(nil)
-        case 5: if editsWholeImage { complete() } else { completeImage() }
+        case 5: complete()
         case 6: toggleTextSelection()
         case 9:
             guard let image = renderedSelection() else { NSSound.beep(); return }
@@ -363,10 +363,8 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         if restoreSelection { beginTextSelection() }
     }
     private func complete() {
-        if let textSelection {
-            if !editsWholeImage || !textSelection.overlay.selectedText.isEmpty {
-                textSelection.copyText(allIfUnselected: !editsWholeImage); return
-            }
+        if editsWholeImage, let textSelection, !textSelection.overlay.selectedText.isEmpty {
+            textSelection.copyText(allIfUnselected: false); return
         }
         completeImage()
     }
