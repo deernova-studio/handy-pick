@@ -38,6 +38,7 @@ import QuickSnapCore
     @Published private(set) var retentionDays: Int
     @Published private(set) var count = 0
     @Published private(set) var protectedCount = 0
+    @Published var canUndoClear = false
     @Published private(set) var paused: Bool
     @Published private(set) var profile: ShortcutProfile
     @Published private(set) var message = ""
@@ -156,6 +157,8 @@ import QuickSnapCore
             L10n.text("privacy.unprotectDetail"), L10n.text("action.unpin"), destructive: true) { return }
         clipboard.togglePin(id)
     }
+
+    func undoClear() { clipboard.undoClear() }
 
     func clear(includingProtected: Bool) {
         let n = includingProtected ? count : count - protectedCount

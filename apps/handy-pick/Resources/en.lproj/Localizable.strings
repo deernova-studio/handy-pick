@@ -114,7 +114,8 @@
 "privacy.unprotectDetail" = "The current limits will remove one item that is neither favorited nor pinned.";
 "privacy.deleteAll" = "Clear All History";
 "privacy.deleteRegular" = "Clear Unmarked Items";
-"privacy.deleteRegularDetail" = "This removes %@. Favorites, pinned items and the current clipboard stay unchanged.";
+"privacy.deleteRegularDetail" = "This removes %@. Favorites, pins and the clipboard are unchanged. Removed items stay in memory for 5 seconds for undo. Copying, editing history or quitting ends undo immediately.";
+"action.undoClear" = "Undo Clear";
 "privacy.confirmDelete" = "%@?";
 "privacy.deleteDetail" = "This removes %@. The current clipboard contents will stay unchanged.";
 "items.one" = "%ld item";

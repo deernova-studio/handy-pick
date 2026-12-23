@@ -113,6 +113,10 @@ import OSLog
             self.historyPreview.retainOnly(ids)
             self.desktopPins.retainOnly(ids)
         }
+        clipboard.onUndoAvailability = { [weak self] available in
+            self?.preferences.canUndoClear = available
+            self?.panel.canUndoClear = available
+        }
         desktopPins.onFocusChange = { [weak self] in self?.updateSuspension() }
         desktopPins.onCopy = { [weak self] image in
             self?.copyImage(NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height)))
@@ -151,9 +155,18 @@ import OSLog
             HistoryThumbnail.clear()
         }
         panel.onClear = { [weak self] in
-            self?.shortcutPanel.dismiss()
-            self?.preferences.clear(includingProtected: false)
+            guard let self else { return }
+            if self.preferences.canUndoClear {
+                self.preferences.undoClear()
+                return
+            }
+            let position = self.panel.position
+            self.shortcutPanel.dismiss()
+            self.preferences.clear(includingProtected: false)
             HistoryThumbnail.clear()
+            if self.preferences.canUndoClear, let button = self.status.button {
+                self.shortcutPanel.show(below: button, returningTo: position)
+            }
         }
         clipboard.onError = { [weak self] message in
             self?.preferences.feedback(message, error: true)

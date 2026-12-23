@@ -6,7 +6,10 @@ import QuickSnapCore
     private let store = HistoryStore()
     var storesLocally: Bool { store.isEnabled }
     var onChange: (([ClipboardHistory.Entry]) -> Void)?
+    var onUndoAvailability: ((Bool) -> Void)?
     var onError: ((String) -> Void)?
+    private var pendingClear: (history: ClipboardHistory, deadline: ContinuousClock.Instant, changeCount: Int)?
+    private var undoTimer: Timer?
     private var timer: Timer?
     private var changeCount = 0
     private let pasteboard: NSPasteboard
@@ -25,6 +28,7 @@ import QuickSnapCore
     }
 
     func setLocal(_ enabled: Bool) throws {
+        discardUndo()
         try store.setEnabled(enabled, entries: history.entries)
     }
 
@@ -39,6 +43,7 @@ import QuickSnapCore
     }
 
     func stop() {
+        discardUndo()
         timer?.invalidate()
         timer = nil
         store.finish()
@@ -47,6 +52,7 @@ import QuickSnapCore
     func setPaused(_ enabled: Bool) {
         paused = enabled
         changeCount = pasteboard.changeCount // Skip everything copied during the pause.
+        if pendingClear?.changeCount != changeCount { discardUndo() }
     }
 
     func poll(source: String? = nil) {
@@ -56,6 +62,7 @@ import QuickSnapCore
         }
         let current = pasteboard.changeCount
         guard current != changeCount else { return }
+        discardUndo()
         changeCount = current
         guard !paused else { return }
         let types = pasteboard.types ?? []
@@ -77,6 +84,7 @@ import QuickSnapCore
 
     @discardableResult func select(_ id: UUID) -> Bool {
         guard let entry = history.entries.first(where: { $0.id == id }) else { return false }
+        discardUndo()
         pasteboard.clearContents()
         let result: Bool
         switch entry.content {
@@ -91,11 +99,40 @@ import QuickSnapCore
     func toggleFavorite(_ id: UUID) { history.toggleFavorite(id); changed() }
     func togglePin(_ id: UUID) { history.togglePin(id); changed() }
     func remove(_ id: UUID) { history.remove(id); changed() }
-    func clear(includingProtected: Bool = true) {
+    func clear(includingProtected: Bool) {
         // Clearing the history does not destroy the current system clipboard.
         changeCount = pasteboard.changeCount
+        let previous = history
         history.clear(includingProtected: includingProtected)
         changed()
+        guard !includingProtected, previous.entries.count > history.entries.count else { return }
+
+        // Only the post-clear history goes to the store. A new edit invalidates
+        // the in-memory snapshot so undo cannot resurrect a later deletion.
+        pendingClear = (previous, .now + .seconds(5), changeCount)
+        let timer = Timer(timeInterval: 5, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.discardUndo() }
+        }
+        undoTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        onUndoAvailability?(true)
+    }
+
+    func undoClear() {
+        // Check again here, even before the next pasteboard poll or timer tick.
+        guard let pendingClear, pendingClear.deadline > .now,
+              pendingClear.changeCount == pasteboard.changeCount else { discardUndo(); return }
+        history = pendingClear.history
+        history.prune()
+        changed()
+    }
+
+    private func discardUndo() {
+        guard pendingClear != nil else { return }
+        pendingClear = nil
+        undoTimer?.invalidate()
+        undoTimer = nil
+        onUndoAvailability?(false)
     }
 
     func setLimits(count: Int, days: Int) {
@@ -104,6 +141,7 @@ import QuickSnapCore
     }
 
     private func changed() {
+        discardUndo()
         store.save(history.entries)
         onChange?(history.entries)
     }
