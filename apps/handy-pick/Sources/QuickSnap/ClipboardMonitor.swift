@@ -88,12 +88,13 @@ import QuickSnapCore
         return result
     }
 
+    func toggleFavorite(_ id: UUID) { history.toggleFavorite(id); changed() }
     func togglePin(_ id: UUID) { history.togglePin(id); changed() }
     func remove(_ id: UUID) { history.remove(id); changed() }
-    func clear(includingPinned: Bool = true) {
+    func clear(includingProtected: Bool = true) {
         // Clearing the history does not destroy the current system clipboard.
         changeCount = pasteboard.changeCount
-        history.clear(includingPinned: includingPinned)
+        history.clear(includingProtected: includingProtected)
         changed()
     }
 

@@ -17,11 +17,19 @@ public struct ClipboardHistory {
     public struct Entry: Identifiable, Equatable, Codable {
         public let id: UUID
         public let content: Content
-        public fileprivate(set) var pinned: Bool
+        public fileprivate(set) var isFavorite: Bool
+        public fileprivate(set) var pinnedAt: Date?
         public fileprivate(set) var source: String?
         public let firstCopiedAt: Date
         public fileprivate(set) var lastCopiedAt: Date
         public fileprivate(set) var copyCount: Int
+
+        public var isProtected: Bool { isFavorite || pinnedAt != nil }
+
+        private enum CodingKeys: String, CodingKey {
+            case id, content, pinnedAt, source, firstCopiedAt, lastCopiedAt, copyCount
+            case isFavorite = "pinned"
+        }
     }
 
     public private(set) var entries: [Entry] = []
@@ -46,10 +54,10 @@ public struct ClipboardHistory {
             if let source { entry.source = source }
             entries.insert(entry, at: 0)
         } else {
-            // Full pins must never silently evict another pin to make room.
-            let reserved = entries.lazy.filter(\.pinned).reduce(0) { $0 + $1.content.byteCount }
+            // Favorites and pins must never be silently evicted to make room.
+            let reserved = entries.lazy.filter(\.isProtected).reduce(0) { $0 + $1.content.byteCount }
             guard size <= maximumBytes - reserved else { return false }
-            entries.insert(Entry(id: UUID(), content: content, pinned: false, source: source,
+            entries.insert(Entry(id: UUID(), content: content, isFavorite: false, source: source,
                                  firstCopiedAt: now, lastCopiedAt: now, copyCount: 1), at: 0)
             byteCount += size
         }
@@ -57,9 +65,15 @@ public struct ClipboardHistory {
         return true
     }
 
+    public mutating func toggleFavorite(_ id: UUID) {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        entries[index].isFavorite.toggle()
+        prune()
+    }
+
     public mutating func togglePin(_ id: UUID) {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
-        entries[index].pinned.toggle()
+        entries[index].pinnedAt = entries[index].pinnedAt == nil ? Date() : nil
         prune()
     }
 
@@ -74,13 +88,13 @@ public struct ClipboardHistory {
         let cutoff = retentionDays == 0 ? Date.distantPast : Date().addingTimeInterval(-Double(retentionDays) * 86400)
         var remaining = maximumCount
         entries.removeAll { entry in
-            guard !entry.pinned else { return false }
+            guard !entry.isProtected else { return false }
             if remaining == 0 || entry.lastCopiedAt < cutoff { return true }
             remaining -= 1
             return false
         }
         if before != entries.count { recount() }
-        while byteCount > maximumBytes, let last = entries.lastIndex(where: { !$0.pinned }) {
+        while byteCount > maximumBytes, let last = entries.lastIndex(where: { !$0.isProtected }) {
             byteCount -= entries.remove(at: last).content.byteCount
         }
         return before - entries.count
@@ -106,8 +120,8 @@ public struct ClipboardHistory {
         byteCount -= entries.remove(at: index).content.byteCount
     }
 
-    public mutating func clear(includingPinned: Bool = true) {
-        entries.removeAll { includingPinned || !$0.pinned }
+    public mutating func clear(includingProtected: Bool = true) {
+        entries.removeAll { includingProtected || !$0.isProtected }
         recount()
     }
 

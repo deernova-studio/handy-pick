@@ -86,6 +86,7 @@ import OSLog
             self.peek.show(entry, at: row, nextTo: self.shortcutPanel)
         }
         panel.onHidePeek = { [weak self] animated in self?.peek.hide(animated: animated) }
+        panel.onFavorite = { [weak self] in self?.preferences.toggleFavorite($0) }
         panel.onPin = { [weak self] in self?.preferences.togglePin($0) }
         panel.onSizeChange = { [weak self] size in self?.shortcutPanel.resize(to: size) }
         panel.imageIndex = imageIndex
@@ -149,7 +150,7 @@ import OSLog
         }
         panel.onClear = { [weak self] in
             self?.shortcutPanel.dismiss()
-            self?.preferences.clear(includingPinned: false)
+            self?.preferences.clear(includingProtected: false)
             HistoryThumbnail.clear()
         }
         clipboard.onError = { [weak self] message in

@@ -223,13 +223,14 @@ final class SelectionView: NSView, NSTextFieldDelegate {
     }
     func makeToolbar() -> PaperlightGlass {
         let bar = PaperlightGlass(frame: NSRect(x: 0, y: 0, width: toolbarContentWidth, height: 44), radius: 22)
-        let symbols = ["line.diagonal", "circle", "textformat", "arrow.uturn.backward", "xmark", "checkmark", "text.viewfinder", "rectangle", "arrow.up.right", "rectangle.on.rectangle"]
+        let symbols = ["line.diagonal", "circle", "textformat", "arrow.uturn.backward", "xmark", "checkmark", "text.viewfinder", "rectangle", "arrow.up.right"]
         var items = [0, 7, 1, 8, 2]
         if !editsWholeImage { items.append(6) }
         if onDesktopPin != nil { items.append(9) }
         items += [3, 4, 5]
         for (position, index) in items.enumerated() {
-            let button = PaperlightButton(image: NSImage(systemSymbolName: symbols[index], accessibilityDescription: nil)!, target: self, action: #selector(toolbarClicked(_:)))
+            let image = index == 9 ? DesktopPins.icon : NSImage(systemSymbolName: symbols[index], accessibilityDescription: nil)!
+            let button = PaperlightButton(image: image, target: self, action: #selector(toolbarClicked(_:)))
             if index == 2 { button.image = nil; button.drawsTitleInsteadOfImage = true; button.title = "T"; button.font = .systemFont(ofSize: 18, weight: .semibold) }
             button.frame = NSRect(x: 8 + CGFloat(position)*42, y: 4, width: 36, height: 36)
             button.tag = index; button.isBordered = false; button.cornerRadius = 18
@@ -250,8 +251,9 @@ final class SelectionView: NSView, NSTextFieldDelegate {
             "capture.rectangle", "capture.arrow", "action.pinDesktop"
         ]
         for button in toolButtons {
-            button.toolTip = L10n.text(labels[button.tag])
-            button.setAccessibilityLabel(button.toolTip)
+            let label = L10n.text(labels[button.tag])
+            button.toolTip = button.tag == 9 ? L10n.text("action.pinDesktopHelp") : label
+            button.setAccessibilityLabel(label)
         }
         textField?.placeholderString = L10n.text("panel.text")
         textSelection?.refreshLanguage()
