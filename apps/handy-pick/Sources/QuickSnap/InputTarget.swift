@@ -302,7 +302,7 @@ struct InputTarget: @unchecked Sendable {
     }
 
     private static func input(at point: CGPoint, hit: AXUIElement, pid hitPID: pid_t) -> InputTarget? {
-        if let terminal = focusedTerminal(at: point, hitPID: hitPID) { return terminal }
+        if let terminal = focusedTerminal(at: point, hit: hit, hitPID: hitPID) { return terminal }
         if let terminal = focusedEmbeddedTerminal(at: point, hit: hit, hitPID: hitPID) { return terminal }
         let deadline = ProcessInfo.processInfo.systemUptime + 0.35
         var current: AXUIElement? = hit
@@ -342,15 +342,15 @@ struct InputTarget: @unchecked Sendable {
         return target
     }
 
-    private static func focusedTerminal(at point: CGPoint, hitPID: pid_t) -> InputTarget? {
-        let bundleID = NSRunningApplication(processIdentifier: hitPID)?.bundleIdentifier
-        guard bundleID == "com.apple.Terminal" else { return nil }
+    private static func focusedTerminal(at point: CGPoint, hit: AXUIElement, hitPID: pid_t) -> InputTarget? {
+        guard let bundleID = NSRunningApplication(processIdentifier: hitPID)?.bundleIdentifier,
+              let terminal = InputPolicy.NativeTerminal(rawValue: bundleID) else { return nil }
         let app = AXUIElementCreateApplication(hitPID)
         guard let focused = elementAttribute(app, kAXFocusedUIElementAttribute) else { return nil }
         var focusedPID: pid_t = 0
         guard AXUIElementGetPid(focused, &focusedPID) == .success,
               let rect = bounds(of: focused),
-              InputPolicy.canPasteTerminal(bundleID: bundleID,
+              InputPolicy.canPasteTerminal(terminal, hitIsFocused: CFEqual(hit, focused),
                 role: attribute(focused, kAXRoleAttribute) as? String ?? "",
                 secure: attribute(focused, kAXSubroleAttribute) as? String == kAXSecureTextFieldSubrole as String,
                 enabled: attribute(focused, kAXEnabledAttribute) as? Bool,

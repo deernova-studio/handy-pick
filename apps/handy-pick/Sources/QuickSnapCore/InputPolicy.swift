@@ -31,12 +31,19 @@ public enum InputPolicy {
         return role == "AXGroup" && (webEditableHost || (editable == true && (valueSettable || selectedTextSettable)))
     }
 
-    /// Terminal displays a read-only screen buffer but accepts keyboard paste.
-    /// Scope this exception to its focused terminal surface, never generic text areas.
-    public static func canPasteTerminal(bundleID: String?, role: String, secure: Bool, enabled: Bool?,
+    /// These terminals expose read-only screen buffers but accept keyboard paste.
+    public enum NativeTerminal: String {
+        case terminal = "com.apple.Terminal"
+        case ghostty = "com.mitchellh.ghostty"
+    }
+
+    public static func canPasteTerminal(_ terminal: NativeTerminal, hitIsFocused: Bool,
+                                        role: String, secure: Bool, enabled: Bool?,
                                         point: CGPoint, bounds: CGRect, hitPID: Int32,
                                         focusedPID: Int32, foregroundPID: Int32) -> Bool {
-        guard bundleID == "com.apple.Terminal", role == "AXTextArea", !secure, enabled != false else { return false }
+        guard role == "AXTextArea", !secure, enabled != false else { return false }
+        // Ghostty exposes each pane directly. Never paste into a different pane.
+        guard terminal != .ghostty || hitIsFocused else { return false }
         return canUseFocusedInput(at: point, bounds: bounds, hitPID: hitPID,
                                   focusedPID: focusedPID, foregroundPID: foregroundPID)
     }
