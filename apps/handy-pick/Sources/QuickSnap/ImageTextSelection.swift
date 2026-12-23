@@ -137,8 +137,16 @@ import OSLog
     @discardableResult func copyText(allIfUnselected: Bool, pasteboard: NSPasteboard = .general) -> Bool {
         let selected = overlay.selectedText
         let text = selected.isEmpty && allIfUnselected ? recognizedText : selected
+        return writeText(text, to: pasteboard)
+    }
+    @discardableResult private func writeText(_ text: String, to pasteboard: NSPasteboard) -> Bool {
         guard !text.isEmpty else { return false }
-        pasteboard.clearContents(); pasteboard.setString(text, forType: .string)
+        pasteboard.clearContents()
+        guard pasteboard.setString(text, forType: .string) else {
+            if pasteboard === NSPasteboard.general { feedback.showHint(L10n.text("status.copyFailed")) }
+            return false
+        }
+        NotificationCenter.default.post(name: .didCopyImageText, object: pasteboard)
         if pasteboard === NSPasteboard.general { feedback.showCopied() }
         return true
     }
@@ -165,8 +173,5 @@ import OSLog
         return result
     }
     @objc private func copySelected() { copyText(allIfUnselected: false) }
-    @objc private func copyAll() {
-        guard !recognizedText.isEmpty else { return }
-        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(recognizedText, forType: .string); feedback.showCopied()
-    }
+    @objc private func copyAll() { writeText(recognizedText, to: .general) }
 }
