@@ -275,7 +275,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
             window?.invalidateCursorRects(for: self)
         case 3: undoAnnotation()
         case 4: onComplete?(nil)
-        case 5: complete()
+        case 5: if editsWholeImage { complete() } else { completeImage() }
         case 6: toggleTextSelection()
         case 9:
             guard let image = renderedSelection() else { NSSound.beep(); return }
@@ -312,10 +312,6 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         textSelection = layer
         addSubview(layer, positioned: .below, relativeTo: toolbar)
         for button in toolButtons { if Self.annotationTools[button.tag] != nil || button.tag == 6 { button.state = button.tag == 6 ? .on : .off } }
-        if !editsWholeImage {
-            toolButtons.first { $0.tag == 5 }?.toolTip = L10n.text("capture.copyText")
-            toolButtons.first { $0.tag == 5 }?.setAccessibilityLabel(L10n.text("action.copyText"))
-        }
         window?.invalidateCursorRects(for: self)
     }
     private func endTextSelection() {
@@ -323,10 +319,6 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         for button in toolButtons {
             if let kind = Self.annotationTools[button.tag] { button.state = kind == tool ? .on : .off }
             if button.tag == 6 { button.state = .off }
-            if button.tag == 5 {
-                button.toolTip = editsWholeImage ? L10n.text("action.copyImage") : L10n.text("capture.copy")
-                button.setAccessibilityLabel(button.toolTip)
-            }
         }
         window?.invalidateCursorRects(for: self)
     }
@@ -376,6 +368,9 @@ final class SelectionView: NSView, NSTextFieldDelegate {
                 textSelection.copyText(allIfUnselected: !editsWholeImage); return
             }
         }
+        completeImage()
+    }
+    private func completeImage() {
         commitText()
         guard let rendered = renderedSelection() else { NSSound.beep(); return }
         onComplete?(rendered)

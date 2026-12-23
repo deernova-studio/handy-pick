@@ -239,7 +239,6 @@
 "capture.recognize" = "识别并选取文字";
 "capture.rectangle" = "方框";
 "capture.arrow" = "箭头";
-"capture.copyText" = "复制文字（未选中时复制全部）";
 "pins.guide" = "双击关闭 · 滚轮缩放 · 右键更多";
 "pins.restored" = "已恢复鼠标操作";
 "pins.edit" = "选字与标注…";

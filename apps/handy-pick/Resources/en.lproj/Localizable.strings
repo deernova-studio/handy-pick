@@ -239,7 +239,6 @@
 "capture.recognize" = "Recognize and Select Text";
 "capture.rectangle" = "Rectangle";
 "capture.arrow" = "Arrow";
-"capture.copyText" = "Copy selected text or all text if nothing is selected";
 "pins.guide" = "Double-click to close · Scroll to zoom · Right-click for more";
 "pins.restored" = "Mouse interaction restored";
 "pins.edit" = "Select Text & Annotate…";
