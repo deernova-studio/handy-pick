@@ -16,7 +16,7 @@ A lightweight macOS menu bar app that keeps everyday actions close at hand.
 - Hold Control and Option and press V twice to paste.
 - Hold Control and Option and press S twice to start a screenshot.
 
-Press ⌥H or click the menu bar icon to open history. Click the gear to open Settings, where you can record and try shortcuts. Assign the same key and trigger to any two actions to share a shortcut, or use the Copy shortcut for all three. Right-click the gear to pause recording, pause shortcuts, or quit.
+Press ⌥H or click the menu bar icon to open history. Click the gear to open Settings, where you can record and try shortcuts. Assign the same key and trigger to any two actions to share a shortcut, or use the Copy shortcut for all three. Pause history at the bottom of the panel. Open More to pause shortcuts, manage desktop images, or quit.
 
 The interface follows macOS by default. Choose **Settings → General → Language** to switch between English and Simplified Chinese without restarting.
 

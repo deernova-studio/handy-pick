@@ -124,7 +124,7 @@
 "labs.pins" = "桌面贴图";
 "labs.pinsOn" = "关闭或退出会清除贴图和未确认的标注";
 "labs.pinsOff" = "将截图或历史图片置顶显示";
-"labs.pinsHelp" = "从截图、图片预览或历史记录右键菜单贴图。拖动移动，滚轮缩放，双击关闭。右键点击齿轮可恢复贴图交互。";
+"labs.pinsHelp" = "从截图、图片预览或历史记录右键菜单贴图。拖动移动，滚轮缩放，双击关闭。在历史面板底部的「更多」中恢复贴图交互。";
 "labs.search" = "搜索图片中的文字";
 "labs.searchDetail" = "本机识别中英文，结果仅存于内存";
 "labs.searchHelp" = "自动识别历史和新增图片。删除图片或关闭搜索时清除识别结果。";
@@ -136,7 +136,6 @@
 "labs.queued" = "已将识别失败的图片加入重试队列";
 
 /* Menu and feedback */
-"menu.settings" = "偏好设置…";
 "menu.showPins" = "显示全部贴图";
 "menu.hidePins" = "隐藏全部贴图";
 "menu.restorePins" = "恢复贴图鼠标交互";
@@ -145,7 +144,6 @@
 "menu.pause" = "暂停记录";
 "menu.pauseKeys" = "暂停快捷键";
 "menu.enableKeys" = "启用快捷键";
-"menu.copyRecent" = "复制最近截图";
 "menu.accessibility" = "开启辅助功能权限…";
 "menu.screen" = "开启屏幕录制权限…";
 "menu.quit" = "退出 %@";
@@ -185,8 +183,8 @@
 
 /* Clipboard history */
 "panel.search" = "搜索剪贴板…";
-"panel.settings" = "设置";
-"panel.gearHelp" = "偏好设置（右键查看更多操作）";
+"panel.settings" = "偏好设置";
+"panel.more" = "更多";
 "panel.all" = "全部";
 "panel.images" = "图片";
 "panel.text" = "文字";
