@@ -56,7 +56,7 @@ import AppKit
         let y = min(max(mouse.y - size.height - 16, bounds.minY + 6), bounds.maxY - size.height - 6)
         panel.setFrameOrigin(NSPoint(x: x, y: y))
         panel.orderFrontRegardless()
-        let work = DispatchWorkItem { [weak self] in self?.panel.orderOut(nil) }
+        let work = DispatchWorkItem { [panel] in panel.orderOut(nil) }
         dismissal = work
         DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
     }

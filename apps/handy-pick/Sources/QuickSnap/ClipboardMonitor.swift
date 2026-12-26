@@ -1,6 +1,10 @@
 import AppKit
 import QuickSnapCore
 
+extension Notification.Name {
+    static let didCopyImageText = Notification.Name("HandyPick.didCopyImageText")
+}
+
 @MainActor final class ClipboardMonitor {
     private(set) var history = ClipboardHistory()
     private let store = HistoryStore()
@@ -35,6 +39,9 @@ import QuickSnapCore
     func start() {
         stop()
         changeCount = pasteboard.changeCount // Never import the clipboard from before launch.
+        // Confirming a screenshot can overwrite Live Text before the next timer tick.
+        NotificationCenter.default.addObserver(self, selector: #selector(imageTextCopied),
+                                               name: .didCopyImageText, object: pasteboard)
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.poll() }
         }
@@ -43,10 +50,15 @@ import QuickSnapCore
     }
 
     func stop() {
+        NotificationCenter.default.removeObserver(self, name: .didCopyImageText, object: pasteboard)
         discardUndo()
         timer?.invalidate()
         timer = nil
         store.finish()
+    }
+
+    @objc private func imageTextCopied(_ notification: Notification) {
+        poll(source: AppIdentity.displayName)
     }
 
     func setPaused(_ enabled: Bool) {
