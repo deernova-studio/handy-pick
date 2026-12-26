@@ -103,7 +103,7 @@ struct InputTarget: @unchecked Sendable {
         if hitPID != pid { return .unavailable }
         let canCopy = allowed.contains(.copy)
         let canPaste = allowed.contains(.paste)
-        if let copy = copyAction(for: selection(at: hit), pid: pid) {
+        if let copy = copyAction(for: selection(at: hit, point: point), pid: pid) {
             return canCopy ? copy : .unavailable
         }
         if let input = input(at: point, hit: hit, pid: pid) {
@@ -214,31 +214,54 @@ struct InputTarget: @unchecked Sendable {
         }
     }
 
-    private static func selection(at start: AXUIElement) -> Selection {
+    private static func selection(at start: AXUIElement, point: CGPoint) -> Selection {
         var current: AXUIElement? = start
         let deadline = ProcessInfo.processInfo.systemUptime + 0.35
-        for _ in 0..<12 {
+        for depth in 0..<12 {
             guard let element = current, ProcessInfo.processInfo.systemUptime < deadline else { break }
             let role = attribute(element, kAXRoleAttribute) as? String ?? ""
             // Stop before window/application containers, which can expose a stale
             // selection belonging to an unrelated editor elsewhere in the window.
             if [kAXWindowRole as String, kAXApplicationRole as String].contains(role) { break }
-            let result = selection(of: element)
+            let isField = [kAXTextFieldRole as String, kAXTextAreaRole as String, kAXComboBoxRole as String].contains(role)
+            let checkMarker = !isField && (depth == 0 || role == "AXWebArea")
+            let result = selection(of: element, webPoint: checkMarker ? point : nil)
             switch result {
             case .text, .unreadableRange: return result
             case .empty, .unknown: break
             }
             // Do not inherit a selection from a surrounding web page when the
             // gesture is inside a different text field with an empty selection.
-            if [kAXTextFieldRole as String, kAXTextAreaRole as String, kAXComboBoxRole as String].contains(role) { return result }
+            if isField { return result }
             guard let parent = elementAttribute(element, kAXParentAttribute), !CFEqual(parent, element) else { break }
             current = parent
         }
         return .unknown
     }
 
+    // WebKit can expose a document selection only through text markers. Even
+    // unrelated nodes report that same range, so check its screen bounds first.
+    private static func webSelection(in element: AXUIElement, at point: CGPoint) -> String? {
+        guard let marker = attribute(element, "AXSelectedTextMarkerRange"),
+              let value = parameterizedAttribute(element, "AXBoundsForTextMarkerRange", marker),
+              CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var rect = CGRect.zero
+        guard AXValueGetValue(unsafeBitCast(value, to: AXValue.self), .cgRect, &rect),
+              !rect.isEmpty, !rect.isInfinite else { return nil }
+        if !rect.contains(point) {
+            // WebKit snaps the selection to glyph boundaries. Allow one extra
+            // character on the same text, but don't extend into page whitespace.
+            guard rect.insetBy(dx: -min(rect.height, 24), dy: -3).contains(point),
+                  attribute(element, kAXRoleAttribute) as? String == kAXStaticTextRole as String,
+                  bounds(of: element)?.intersects(rect) == true else { return nil }
+        }
+        guard let text = parameterizedAttribute(element, "AXStringForTextMarkerRange", marker) as? String,
+              !text.isEmpty else { return nil }
+        return text
+    }
+
     /// A missing string is inconclusive. Check the range before allowing paste.
-    private static func selection(of element: AXUIElement, afterFocus: Bool = false) -> Selection {
+    private static func selection(of element: AXUIElement, afterFocus: Bool = false, webPoint: CGPoint? = nil) -> Selection {
         guard attribute(element, kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole as String,
               !isTerminalHelper(element) else { return .unknown }
         let text = attribute(element, kAXSelectedTextAttribute) as? String
@@ -248,6 +271,9 @@ struct InputTarget: @unchecked Sendable {
         let primary = value.flatMap(textRange)
         if let value, let primary, primary.length > 0 {
             return selection(for: value, in: element)
+        }
+        if let webPoint, let text = webSelection(in: element, at: webPoint) {
+            return .text(text)
         }
 
         // An empty primary caret can coexist with a second, nonempty selection.
@@ -279,10 +305,8 @@ struct InputTarget: @unchecked Sendable {
     }
 
     private static func selection(for value: CFTypeRef, in element: AXUIElement) -> Selection {
-        var selected: CFTypeRef?
-        if prepare(element), AXUIElementCopyParameterizedAttributeValue(element,
-            kAXStringForRangeParameterizedAttribute as CFString, value, &selected) == .success,
-           let text = selected as? String, !text.isEmpty {
+        if let text = parameterizedAttribute(element, kAXStringForRangeParameterizedAttribute, value) as? String,
+           !text.isEmpty {
             return .text(text)
         }
         return .unreadableRange(element)
@@ -513,6 +537,13 @@ struct InputTarget: @unchecked Sendable {
 
     private static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
         readAttribute(element, name).1
+    }
+
+    private static func parameterizedAttribute(_ element: AXUIElement, _ name: String, _ parameter: CFTypeRef) -> CFTypeRef? {
+        guard prepare(element) else { return nil }
+        var value: CFTypeRef?
+        let status = AXUIElementCopyParameterizedAttributeValue(element, name as CFString, parameter, &value)
+        return status == .success ? value : nil
     }
 
     private static func readAttribute(_ element: AXUIElement, _ name: String) -> (AXError, CFTypeRef?) {
