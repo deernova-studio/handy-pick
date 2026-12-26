@@ -28,6 +28,11 @@ enum CaptureFailure: LocalizedError {
     private var completion: ((Outcome) -> Void)?
     var active: Bool { !panels.isEmpty }
 
+    func textSelection(in window: NSWindow) -> ImageTextSelection? {
+        guard let panel = panels.first(where: { $0 === window }) else { return nil }
+        return (panel.contentView as? SelectionView)?.textSelection
+    }
+
     func captureScreens(including windowID: CGWindowID? = nil) async throws -> [ScreenFrame] {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let ownApps = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
@@ -86,7 +91,8 @@ enum CaptureFailure: LocalizedError {
     private func finish(_ outcome: Outcome) {
         let callback = completion
         completion = nil
-        for panel in panels { panel.orderOut(nil); panel.close() }
+        // Leaving the window also stops text recognition and hides its copy feedback.
+        for panel in panels { panel.orderOut(nil); panel.close(); panel.contentView = nil }
         panels.removeAll()
         NSCursor.pop()
         callback?(outcome)

@@ -190,8 +190,7 @@ import OSLog
         windowMouseMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.otherMouseDown, .otherMouseUp, .otherMouseDragged, .leftMouseDown, .rightMouseDown, .keyDown]
         ) { [weak self] event in
-            self?.handleWindowClick(event)
-            return event
+            self?.handleWindowClick(event) == true ? nil : event
         }
         startMonitoring()
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
@@ -300,37 +299,53 @@ import OSLog
         windowClicks.cancel()
     }
 
-    // Global shortcuts stay suspended while editing settings or searching history.
-    // Only a completed capture gesture in one of these windows is handled locally.
-    private func handleWindowClick(_ event: NSEvent) {
+    private func middleClickSlot(in window: NSWindow) -> KeySlot? {
+        let slot: KeySlot
+        if capture.textSelection(in: window) != nil {
+            slot = .copy
+        } else if preferencesWindow.owns(window) || (window === shortcutPanel && shortcutPanel.isPresented),
+                  !capture.active, captureTask == nil, !desktopPins.isEditing {
+            slot = .capture
+        } else { return nil }
+        return preferences.profile[slot] == ShortcutSpec(binding: .mouse(2), mode: .doublePress) ? slot : nil
+    }
+
+    // Global shortcuts stay suspended while editing settings, searching history
+    // or taking a screenshot. Only a completed gesture in one of these windows is
+    // handled locally. Returns true to keep a copy click away from the text overlay,
+    // so that it cannot disturb the selection it is about to copy.
+    private func handleWindowClick(_ event: NSEvent) -> Bool {
         guard event.type == .otherMouseDown || event.type == .otherMouseUp || event.type == .otherMouseDragged,
               event.buttonNumber == 2, let window = event.window,
-              preferencesWindow.owns(window) || (window === shortcutPanel && shortcutPanel.isPresented),
-              NSApp.modalWindow == nil, !capture.active, captureTask == nil, !desktopPins.isEditing,
-              preferences.recording == nil, !preferences.trying, monitoringWanted,
-              preferences.profile[.capture].binding == .mouse(2),
-              preferences.profile[.capture].mode == .doublePress else {
+              NSApp.modalWindow == nil, preferences.recording == nil, !preferences.trying, monitoringWanted,
+              let slot = middleClickSlot(in: window) else {
             resetWindowClicks()
-            return
+            return false
         }
+        let consumed = slot == .copy
         if event.type == .otherMouseDown {
             if middleDown != nil { resetWindowClicks() }
             middleDown = event
-            return
+            return consumed
         }
         guard let down = middleDown, down.windowNumber == event.windowNumber,
               event.timestamp - down.timestamp <= windowClicks.interval,
               hypot(event.locationInWindow.x - down.locationInWindow.x,
                     event.locationInWindow.y - down.locationInWindow.y) <= windowClicks.tolerance else {
             resetWindowClicks()
-            return
+            return consumed
         }
-        guard event.type == .otherMouseUp else { return }
+        guard event.type == .otherMouseUp else { return consumed }
         middleDown = nil
         guard let id = Int32(exactly: window.windowNumber), id > 0,
-              windowClicks.press(at: down.timestamp, point: down.locationInWindow, target: id) != nil else { return }
-        cancelRouting()
-        beginCapture(including: window)
+              windowClicks.press(at: down.timestamp, point: down.locationInWindow, target: id) != nil else { return consumed }
+        if slot == .copy {
+            capture.textSelection(in: window)?.copyText(allIfUnselected: false)
+        } else {
+            cancelRouting()
+            beginCapture(including: window)
+        }
+        return consumed
     }
 
     private func reconcilePermissions() {
